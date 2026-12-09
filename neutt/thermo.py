@@ -1,5 +1,5 @@
 # import jax, neutt; from neutt.thermo import Thermo, ETA0_DEFAULT
-# th = Thermo(); f = jax.jit(lambda t: th.qed_plasma_deltas(t, th.solve_phie(t, 1.02, ETA0_DEFAULT), nlo=True))
+# th = Thermo(); f = jax.jit(lambda t: th.qed_plasma_deltas(t, th.solve_phie(t, 1.02, ETA0_DEFAULT)))
 # with jax.log_compiles(True): print(f(1.0)); print(f(0.9))
 
 import diffrax
@@ -49,10 +49,8 @@ class Thermo(eqx.Module):
         baryon density. Default is the Standard-Model value. Traced, not static: a solve
         can replace it per call (``eqx.tree_at``) without recompiling.
     fd_cutoff : float, optional
-        Occupation cutoff in E/T: occupations above it are set to zero. Default is 300.
-    exp_max : float, optional
-        Largest exponent kept in the free-gas occupations (exp(709.8) overflows float64).
-        Default is 709.
+        Occupation cutoff: Fermi-Dirac occupations with (E - mu)/T above it, and photon
+        and QED integrands with E/T above it, are set to zero. Default is 300.
     x_qed, w_qed : array
         Gauss-Laguerre nodes and weights, shape (N_qed,), with exp(x) folded into the
         weights so that sum(w f(x)) approximates the integral of f over [0, infinity).
@@ -74,8 +72,6 @@ class Thermo(eqx.Module):
         Photon pressure. Static.
     hubble(rho_tot)
         Hubble rate of a total energy density. Static.
-    nb_over_Tcm3(eta0, ratio_today)
-        Comoving baryon number density n_b/T_cm^3. Static.
     eta0_from_nb_tcm3(nb_tcm3, ratio_today)
         Present baryon-to-photon ratio of a comoving baryon density. Static.
     rho_nu_from_spectrum(grid, occ, T_cm)
@@ -88,40 +84,18 @@ class Thermo(eqx.Module):
         Comoving baryon number density at this model's ``ratio_today``.
     rho_electron(T, phi, m)
         Energy density of electrons and positrons.
-    pressure_electron(T, phi, m)
-        Pressure of electrons and positrons.
     plasma_eos(T, phi, m)
         Energy density, pressure and heat capacity at fixed phi of the photon and e+e-
         gas, without QED corrections.
-    rho_plasma(T, phi, m)
-        Energy density of the photon and e+e- gas, without QED corrections.
-    pressure_plasma(T, phi, m)
-        Pressure of the photon and e+e- gas, without QED corrections.
-    drho_plasma_dT(T, m)
-        Heat capacity of the photon and e+e- gas at zero degeneracy, without QED
-        corrections.
     net_electron_number_over_T3(phi, mt)
         Net electron number density (n_e- - n_e+)/T^3.
     solve_phie(tplmev, tcmpl, eta0, q_baryon, m_e, n_newton)
         Electron degeneracy from charge neutrality with the baryons.
-    get_eg_mass_renorm(tplmev, phie, m_e)
-        Momentum-independent thermal self-energies of the electron and the photon.
-    delta_me2(tplmev, phie, m_e)
-        Electron thermal mass squared.
-    delta_mg2(tplmev, phie, m_e)
-        Photon thermal mass squared.
-    get_e_mass_pdep(tplmev, phie, peps, m_e)
-        Momentum-dependent thermal correction to the electron mass and its derivatives.
-    qed_eos_corrections(tplmev, phie, m_e)
-        Momentum-independent O(alpha) QED corrections to the equation of state.
     qed_eos_pdep_corrections(tplmev, phie, m_e)
         Momentum-dependent O(alpha) QED corrections to the e+e- equation of state.
-    qed_eos_e3_pressure(tplmev, m_e)
-        O(e^3) QED correction to the plasma pressure.
-    qed_eos_e3_deltas(tplmev, m_e)
-        O(e^3) QED corrections to the equation of state.
-    qed_plasma_deltas(tplmev, phie, pdep, m_e, nlo)
-        Total QED corrections to the energy density, pressure and heat capacity.
+    qed_plasma_deltas(tplmev, phie, m_e)
+        Total QED corrections to the energy density, pressure and heat capacity, per the
+        ``renorm_pdep`` and ``qed_nlo`` settings.
     phie_at(T_pl, T_cm, eta0, q_baryon, m_e)
         Electron degeneracy at a state, per the ``phie`` setting.
     eos(T_pl, T_cm, eta0, q_baryon, m_e)
@@ -143,7 +117,6 @@ class Thermo(eqx.Module):
     N_lg: int = eqx.field(static=True)
     N_lag: int = eqx.field(static=True)
     fd_cutoff: float = eqx.field(static=True)
-    exp_max: float = eqx.field(static=True)
     x_qed: jnp.ndarray
     w_qed: jnp.ndarray
     x_free: jnp.ndarray
@@ -160,7 +133,7 @@ class Thermo(eqx.Module):
 
     def __init__(self, phie=0.0, use_renorm=True, renorm_pdep=True, qed_nlo=True,
                  N_qed=80, N_free=100, N_lg=50, N_lag=100, ratio_today=RATIO_TODAY_SM,
-                 fd_cutoff=300.0, exp_max=709.0):
+                 fd_cutoff=300.0):
         if not (phie == "auto" or isinstance(phie, (int, float))):
             raise ValueError(f'phie must be a float or "auto", got {phie!r}')
         self.phie = phie if phie == "auto" else float(phie)
@@ -172,7 +145,7 @@ class Thermo(eqx.Module):
         self.t_lg, self.w_lg = legendre_canonical(self.N_lg)
         self.t_lag, self.w_lag = gauss_laguerre_plain(self.N_lag)
         self.ratio_today = ratio_today
-        self.fd_cutoff, self.exp_max = float(fd_cutoff), float(exp_max)
+        self.fd_cutoff = float(fd_cutoff)
 
     # ---- closed forms -------------------------------------------------------------------------
 
@@ -228,34 +201,10 @@ class Thermo(eqx.Module):
         return jnp.sqrt(8.0 * jnp.pi * rho_tot / (3.0 * MPL**2)) / HBAR
 
     @staticmethod
-    def nb_over_Tcm3(eta0, ratio_today):
-        """
-        Comoving baryon number density n_b/T_cm^3.
-
-        Set by today's baryon-to-photon ratio and the ratio of photon to comoving
-        temperature after e+e- annihilation; constant throughout the evolution.
-
-        Parameters
-        ----------
-        eta0 : float
-            Present baryon-to-photon ratio.
-        ratio_today : float
-            T_gamma/T_cm after e+e- annihilation.
-
-        Returns
-        -------
-        float
-            Dimensionless.
-        """
-        n_b0 = eta0 * N_GAMMA * T0CMB**3
-        T_cm0 = T0CMB / ratio_today
-        return n_b0 / T_cm0**3
-
-    @staticmethod
     def eta0_from_nb_tcm3(nb_tcm3, ratio_today):
         """
         Present baryon-to-photon ratio implied by a comoving baryon density; inverse of
-        ``nb_over_Tcm3``.
+        ``nb_tcm3``.
 
         Parameters
         ----------
@@ -349,16 +298,16 @@ class Thermo(eqx.Module):
 
     # ---- occupations --------------------------------------------------------------------------
 
-    def _fd(self, arg, phi):
+    def _fd(self, E, phi):
         """
-        Fermi-Dirac occupation 1/(exp(arg - phi) + 1).
+        Fermi-Dirac occupation 1/(exp(E - phi) + 1) with the occupation cutoff.
 
-        Zero where the exponential would overflow, with the exponent masked there so that
-        autodiff tangents stay finite.
+        Zero where E - phi exceeds ``fd_cutoff``, with the exponent masked there so that
+        autodiff tangents stay finite to every order.
 
         Parameters
         ----------
-        arg : float or array
+        E : float or array
             Energy over temperature E/T.
         phi : float
             Degeneracy mu/T.
@@ -368,32 +317,35 @@ class Thermo(eqx.Module):
         float or array
             Dimensionless.
         """
-        x = arg - phi
-        ok = ~(x > self.exp_max)
-        return jnp.where(ok, 1.0 / (jnp.exp(jnp.where(ok, x, 0.0)) + 1.0), 0.0)
+        x = E - phi
+        keep = ~(x > self.fd_cutoff)
+        return jnp.where(keep, 1.0 / (jnp.exp(jnp.where(keep, x, 0.0)) + 1.0), 0.0)
 
-    def _fd_equil(self, E, phie):
+    def _occupations(self, E, phie):
         """
-        Fermi-Dirac occupation 1/(exp(E - phie) + 1) with the occupation cutoff.
-
-        Zero for E above the cutoff, with the exponent masked there so that autodiff tangents
-        stay finite.
+        Summed e+e- occupation and the exp(E)-weighted squares of the QED integrals.
 
         Parameters
         ----------
         E : float or array
-            Energy over temperature E/T.
+            Energy over temperature E/T_pl.
         phie : float
-            Degeneracy mu/T.
+            Electron degeneracy mu_e/T_pl.
 
         Returns
         -------
-        float or array
-            Dimensionless.
+        tuple of float or array
+            (n_e- + n_e+, exp(E)(e^-phi n_e-^2 + e^phi n_e+^2)), the second zero above
+            ``fd_cutoff`` with the exp argument masked, so the tail stays 0 instead of
+            inf * 0 = NaN once exp(E) overflows.
         """
-        keep = E <= self.fd_cutoff
-        f = 1.0 / (jnp.exp(jnp.where(keep, E, 0.0) - phie) + 1.0)   # masked: finite AD tangents
-        return jnp.where(keep, f, 0.0)
+        occ1 = self._fd(E, phie)              # e- (etadeg = +phie)
+        occ2 = self._fd(E, -phie)             # e+ (etadeg = -phie)
+        in_range = E <= self.fd_cutoff
+        exp_E = jnp.exp(jnp.where(in_range, E, 0.0))
+        occ_sq = jnp.where(in_range,
+                           exp_E * (jnp.exp(-phie) * occ1**2 + jnp.exp(phie) * occ2**2), 0.0)
+        return occ1 + occ2, occ_sq
 
     def _be(self, x):
         """
@@ -435,13 +387,14 @@ class Thermo(eqx.Module):
             Dimensionless.
         """
         E = jnp.sqrt(x**2 + mt**2)
-        in_range = E <= self.fd_cutoff
-        fd = jnp.where(in_range, 2.0 / (jnp.exp(jnp.where(in_range, E, 0.0)) + 1.0), 0.0)
-        return (2.0 * x**2 + mt**2) / E * fd
+        return (2.0 * x**2 + mt**2) / E * 2.0 * self._fd(E, 0.0)
 
     def nb_tcm3(self, eta0):
         """
         Comoving baryon number density n_b/T_cm^3 at this model's ``ratio_today``.
+
+        Set by today's baryon-to-photon ratio and the ratio of photon to comoving
+        temperature after e+e- annihilation; constant throughout the evolution.
 
         Parameters
         ----------
@@ -453,7 +406,9 @@ class Thermo(eqx.Module):
         float
             Dimensionless.
         """
-        return self.nb_over_Tcm3(eta0, self.ratio_today)
+        n_b0 = eta0 * N_GAMMA * T0CMB**3
+        T_cm0 = T0CMB / self.ratio_today
+        return n_b0 / T_cm0**3
 
     # ---- free-gas e± and γ ----------------------------------------------------------------------
 
@@ -507,26 +462,6 @@ class Thermo(eqx.Module):
         """
         return self._electron_gas(T, phi, m)[0]
 
-    def pressure_electron(self, T, phi=0.0, m=M_ELECTRON):
-        """
-        Pressure of electrons and positrons.
-
-        Parameters
-        ----------
-        T : float
-            Plasma temperature in MeV.
-        phi : float, optional
-            Electron degeneracy mu_e/T. Default is 0.
-        m : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        float
-            Units of MeV^4.
-        """
-        return self._electron_gas(T, phi, m)[1]
-
     def plasma_eos(self, T, phi=0.0, m=M_ELECTRON):
         """
         Energy density, pressure and heat capacity at fixed phi of the photon and e+e- gas,
@@ -544,71 +479,11 @@ class Thermo(eqx.Module):
         Returns
         -------
         tuple of float
-            (rho, P, drho/dT at fixed phi) in MeV^4, MeV^4 and MeV^3. At phi = 0 these are
-            ``rho_plasma``, ``pressure_plasma`` and ``drho_plasma_dT``.
+            (rho, P, drho/dT at fixed phi) in MeV^4, MeV^4 and MeV^3.
         """
         rho_e, P_e, C_e = self._electron_gas(T, phi, m)
         return (self.rho_gamma(T) + rho_e, self.pressure_gamma(T) + P_e,
                 4.0 * jnp.pi**2 * T**3 / 15.0 + C_e)
-
-    def rho_plasma(self, T, phi=0.0, m=M_ELECTRON):
-        """
-        Energy density of the photon and e+e- gas, without QED corrections.
-
-        Parameters
-        ----------
-        T : float
-            Plasma temperature in MeV.
-        phi : float, optional
-            Electron degeneracy mu_e/T. Default is 0.
-        m : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        float
-            Units of MeV^4.
-        """
-        return self.rho_gamma(T) + self.rho_electron(T, phi, m)
-
-    def pressure_plasma(self, T, phi=0.0, m=M_ELECTRON):
-        """
-        Pressure of the photon and e+e- gas, without QED corrections.
-
-        Parameters
-        ----------
-        T : float
-            Plasma temperature in MeV.
-        phi : float, optional
-            Electron degeneracy mu_e/T. Default is 0.
-        m : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        float
-            Units of MeV^4.
-        """
-        return self.pressure_gamma(T) + self.pressure_electron(T, phi, m)
-
-    def drho_plasma_dT(self, T, m=M_ELECTRON):
-        """
-        Heat capacity drho/dT of the photon and e+e- gas at zero degeneracy, without QED
-        corrections.
-
-        Parameters
-        ----------
-        T : float
-            Plasma temperature in MeV.
-        m : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        float
-            Units of MeV^3.
-        """
-        return self.plasma_eos(T, 0.0, m)[2]
 
     # ---- charge-neutral electron degeneracy φ_e --------------------------------------------------
 
@@ -745,15 +620,7 @@ class Thermo(eqx.Module):
         x, w = self.x_qed, self.w_qed
         mt = jnp.asarray(m_e / tplmev)
         E = jnp.sqrt(x**2 + mt**2)
-        occ1 = self._fd_equil(E, phie)              # e- (etadeg = +phie)
-        occ2 = self._fd_equil(E, -phie)             # e+ (etadeg = -phie)
-        occ = occ1 + occ2
-        # exp(E)·(e^{−φ}occ1² + e^{φ}occ2²): mask the exp argument too, so the cutoff tail stays 0
-        # instead of inf·0 = NaN once exp(E) overflows (E ≳ 709).
-        in_range = E <= self.fd_cutoff
-        exp_E = jnp.exp(jnp.where(in_range, E, 0.0))
-        occ_sq = jnp.where(in_range,
-                           exp_E * (jnp.exp(-phie) * occ1**2 + jnp.exp(phie) * occ2**2), 0.0)
+        occ, occ_sq = self._occupations(E, phie)
         rows = [x**2 / E * occ, (2.0 * x**2 + mt**2) / E * occ, occ_sq, E * occ, E**2 * occ_sq,
                 x * self._be(x)]
         if nlo:
@@ -767,69 +634,6 @@ class Thermo(eqx.Module):
             j2 = jax.jvp(dj, (mt,), (jnp.ones_like(mt),))[1]
             rows += [j0, j1, j2]
         return jnp.sum(w * jnp.stack(rows), axis=-1)
-
-    def get_eg_mass_renorm(self, tplmev, phie, m_e=M_ELECTRON):
-        """
-        Momentum-independent thermal self-energies of the electron and the photon.
-
-        Parameters
-        ----------
-        tplmev : float
-            Plasma temperature in MeV.
-        phie : float
-            Electron degeneracy mu_e/T_pl.
-        m_e : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        tuple of float
-            (dmeeps2, dmedteps, dmedt2, dmgeps2, dmgdteps, dmgdt2): delta m_e^2/T_pl^2 and
-            its first- and second-derivative terms with respect to T_pl, then the same for
-            delta m_gamma^2. Dimensionless.
-        """
-        s = self._qed_moments(tplmev, phie, m_e, False)
-        return self._mass_renorm(s[0], s[1], (m_e / tplmev) ** 2 * s[2])
-
-    def delta_me2(self, tplmev, phie=0.0, m_e=M_ELECTRON):
-        """
-        Electron thermal mass squared, delta m_e^2.
-
-        Parameters
-        ----------
-        tplmev : float
-            Plasma temperature in MeV.
-        phie : float, optional
-            Electron degeneracy mu_e/T_pl. Default is 0.
-        m_e : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        float
-            Units of MeV^2.
-        """
-        return self.get_eg_mass_renorm(tplmev, phie, m_e=m_e)[0] * tplmev**2
-
-    def delta_mg2(self, tplmev, phie=0.0, m_e=M_ELECTRON):
-        """
-        Photon thermal mass squared, delta m_gamma^2.
-
-        Parameters
-        ----------
-        tplmev : float
-            Plasma temperature in MeV.
-        phie : float, optional
-            Electron degeneracy mu_e/T_pl. Default is 0.
-        m_e : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        float
-            Units of MeV^2.
-        """
-        return self.get_eg_mass_renorm(tplmev, phie, m_e=m_e)[3] * tplmev**2
 
     # ---- momentum-dependent electron self-energy -------------------------------------------------
 
@@ -873,14 +677,7 @@ class Thermo(eqx.Module):
         dy = jnp.concatenate([w_lg, w_lg, w_lag], axis=1)
 
         E = jnp.sqrt(y**2 + mt**2)
-        occ1 = self._fd_equil(E, phie)
-        occ2 = self._fd_equil(E, -phie)
-        osum = occ1 + occ2
-        # exp(E)·(e^{−φ}occ1² + e^{φ}occ2²), exp argument masked as in _qed_moments
-        in_range = E <= self.fd_cutoff
-        exp_E = jnp.exp(jnp.where(in_range, E, 0.0))
-        osq = jnp.where(in_range,
-                        exp_E * (jnp.exp(-phie) * occ1**2 + jnp.exp(phie) * occ2**2), 0.0)
+        osum, osq = self._occupations(E, phie)
 
         # 1/(peps ± y) factors: no node sits on y = peps, and the reflected pairs cancel the pole.
         d = p - y
@@ -897,59 +694,7 @@ class Thermo(eqx.Module):
                           jnp.where(y_in, dy * (y**2 + mt**2) * (ip + im) * osq, 0.0),
                           jnp.where(y_in, dy * y * (ip - im) * osq, 0.0)])
 
-    def get_e_mass_pdep(self, tplmev, phie, peps, m_e=M_ELECTRON):
-        """
-        Momentum-dependent thermal correction to the electron mass and its derivatives.
-
-        Parameters
-        ----------
-        tplmev : float
-            Plasma temperature in MeV.
-        phie : float
-            Electron degeneracy mu_e/T_pl.
-        peps : float or array
-            Electron momentum p/T_pl, a scalar or of shape (K,).
-        m_e : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        tuple of float or array
-            (dmep1, dmep2, dmep3, dmep4, dmep5), shaped like ``peps``: delta m_e^2(p)/T_pl^2 and
-            its derivative terms with respect to T_pl, p, T_pl twice, and p and T_pl.
-            Dimensionless; zero at peps = 0.
-        """
-        peps = jnp.asarray(peps)
-        p = jnp.atleast_1d(peps)
-        iv = jnp.sum(self._pdep_integrands(tplmev, phie, p[:, None], m_e), axis=-1)   # (5, K)
-        pref = -((m_e / tplmev) ** 2) * ALPHA_FS / jnp.pi
-        dmep = jnp.where(p != 0.0,                       # peps==0 -> dmep = 0
-                         pref * jnp.stack([iv[0], iv[0] + iv[1], iv[2], iv[3], iv[4]]), 0.0)
-        return tuple(dmep[:, 0]) if peps.ndim == 0 else tuple(dmep)
-
     # ---- finite-T QED corrections to the e±/γ EoS ------------------------------------------------
-
-    def qed_eos_corrections(self, tplmev, phie=0.0, m_e=M_ELECTRON):
-        """
-        Momentum-independent O(alpha) QED corrections to the plasma equation of state.
-
-        Parameters
-        ----------
-        tplmev : float
-            Plasma temperature in MeV.
-        phie : float, optional
-            Electron degeneracy mu_e/T_pl. Default is 0.
-        m_e : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        tuple of float
-            (d_rho_gamma, d_P_gamma, d_drho_gamma_dT, d_rho_e, d_P_e, d_drho_e_dT): corrections
-            to the energy density and pressure in MeV^4 and to drho/dT in MeV^3, for the
-            photons and then for the e+e- gas, to be added to the free-gas values.
-        """
-        return self._qed_eos_alpha(tplmev, m_e, self._qed_moments(tplmev, phie, m_e, False))
 
     def qed_eos_pdep_corrections(self, tplmev, phie=0.0, m_e=M_ELECTRON):
         """
@@ -970,8 +715,8 @@ class Thermo(eqx.Module):
         -------
         tuple of float
             (d_rho_e, d_P_e, d_drho_e_dT): corrections to the e+e- energy density and
-            pressure in MeV^4 and to drho/dT in MeV^3, to be added to those of
-            ``qed_eos_corrections``.
+            pressure in MeV^4 and to drho/dT in MeV^3, to be added to the momentum-independent
+            ones.
 
         Notes
         -----
@@ -982,14 +727,7 @@ class Thermo(eqx.Module):
 
         mt = m_e / tplmev
         exm = jnp.sqrt(x**2 + mt**2)
-        occ1 = self._fd_equil(exm, phie)
-        occ2 = self._fd_equil(exm, -phie)
-        occ_e = occ1 + occ2
-        # exp(exm)·occ², exp argument masked as in _qed_moments
-        in_range = exm <= self.fd_cutoff
-        exp_exm = jnp.exp(jnp.where(in_range, exm, 0.0))
-        occ_sq = jnp.where(in_range,
-                           exp_exm * (jnp.exp(-phie) * occ1**2 + jnp.exp(phie) * occ2**2), 0.0)
+        occ_e, occ_sq = self._occupations(exm, phie)
 
         r = self._pdep_integrands(tplmev, phie, x[:, None], m_e)        # (5, K, M)
         nz = x != 0.0                                                     # peps==0 -> dmep = 0
@@ -1003,60 +741,12 @@ class Thermo(eqx.Module):
         pref = -(mt**2) * ALPHA_FS / jnp.pi**3
         return pref * tplmev**4 * s[0], pref * tplmev**4 * s[1], pref * tplmev**3 * s[2]
 
-    def qed_eos_e3_pressure(self, tplmev, m_e=M_ELECTRON):
-        """
-        Next-to-leading-order O(e^3) QED correction to the plasma pressure.
-
-        Equation 4.24 of Bennett et al., arXiv:1911.04504, as implemented in LINX:
-        delta P = (e^3/12 pi^4) T_pl^4 J^(3/2) with J the quadrature of
-        (2x^2 + mt^2)/E * 2/(exp(E) + 1) over x = p/T_pl.
-
-        Parameters
-        ----------
-        tplmev : float
-            Plasma temperature in MeV.
-        m_e : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        float
-            Units of MeV^4. Exactly zero, with zero derivatives, once the occupation cutoff
-            removes every quadrature node.
-        """
-        jint = jnp.sum(self.w_qed * self._e3_integrand(self.x_qed, m_e / tplmev))   # J
-        # J^{3/2} at J = 0 has an infinite second derivative (inf·0 = NaN): evaluate it at J > 0 only
-        pos = jint > 0.0
-        jint_pos = jnp.where(pos, jint, 1.0)
-        return jnp.where(pos, E_CHARGE3 / (12.0 * jnp.pi**4) * tplmev**4 * jint_pos**1.5, 0.0)
-
-    def qed_eos_e3_deltas(self, tplmev, m_e=M_ELECTRON):
-        """
-        Next-to-leading-order O(e^3) QED corrections to the plasma equation of state.
-
-        delta rho = T dP/dT - P and delta(drho/dT) = T d^2P/dT^2 for the pressure of
-        ``qed_eos_e3_pressure``, with the temperature derivatives of J taken through
-        mt = m_e/T_pl on the quadrature nodes.
-
-        Parameters
-        ----------
-        tplmev : float
-            Plasma temperature in MeV.
-        m_e : float, optional
-            Electron mass in MeV. Default is the bare mass.
-
-        Returns
-        -------
-        tuple of float
-            (delta_rho, delta_P, delta_drho_dT) in MeV^4, MeV^4 and MeV^3, to be added to
-            the O(alpha) corrections.
-        """
-        s = self._qed_moments(tplmev, 0.0, m_e, True)
-        return self._qed_e3(tplmev, m_e, s[6], s[7], s[8])
-
-    def qed_plasma_deltas(self, tplmev, phie=0.0, pdep=True, m_e=M_ELECTRON, nlo=False):
+    def qed_plasma_deltas(self, tplmev, phie=0.0, m_e=M_ELECTRON):
         """
         Total QED corrections to the plasma energy density, pressure and heat capacity.
+
+        The momentum-dependent and O(e^3) terms are included per the model's
+        ``renorm_pdep`` and ``qed_nlo``.
 
         Parameters
         ----------
@@ -1064,26 +754,22 @@ class Thermo(eqx.Module):
             Plasma temperature in MeV.
         phie : float, optional
             Electron degeneracy mu_e/T_pl. Default is 0.
-        pdep : bool, optional
-            Include the momentum-dependent O(alpha) terms. Default is True.
         m_e : float, optional
             Electron mass in MeV. Default is the bare mass.
-        nlo : bool, optional
-            Include the O(e^3) term. Default is False.
 
         Returns
         -------
         tuple of float
             (delta_rho, delta_P, delta_drho_dT) in MeV^4, MeV^4 and MeV^3, to be added to
-            ``rho_plasma``, ``pressure_plasma`` and ``drho_plasma_dT``.
+            those of ``plasma_eos``.
         """
-        s = self._qed_moments(tplmev, phie, m_e, nlo)
+        s = self._qed_moments(tplmev, phie, m_e, self.qed_nlo)
         d = self._qed_eos_alpha(tplmev, m_e, s)
         rho, P, drho = d[0] + d[3], d[1] + d[4], d[2] + d[5]
-        if pdep:
+        if self.renorm_pdep:
             dp = self.qed_eos_pdep_corrections(tplmev, phie, m_e=m_e)
             rho, P, drho = rho + dp[0], P + dp[1], drho + dp[2]
-        if nlo:
+        if self.qed_nlo:
             e3 = self._qed_e3(tplmev, m_e, s[6], s[7], s[8])
             rho, P, drho = rho + e3[0], P + e3[1], drho + e3[2]
         return rho, P, drho
@@ -1093,7 +779,8 @@ class Thermo(eqx.Module):
     @staticmethod
     def _mass_renorm(intval, intvaldt, intvaldt2):
         """
-        Thermal self-energies of ``Thermo.get_eg_mass_renorm`` from their three integrals.
+        Momentum-independent thermal self-energies of the electron and the photon from their
+        three integrals.
 
         Parameters
         ----------
@@ -1103,7 +790,9 @@ class Thermo(eqx.Module):
         Returns
         -------
         tuple of float
-            (dmeeps2, dmedteps, dmedt2, dmgeps2, dmgdteps, dmgdt2), dimensionless.
+            (dmeeps2, dmedteps, dmedt2, dmgeps2, dmgdteps, dmgdt2): delta m_e^2/T_pl^2 and
+            its first- and second-derivative terms with respect to T_pl, then the same for
+            delta m_gamma^2. Dimensionless.
         """
         a = ALPHA_FS
         two_a_over_pi = 2.0 * a / jnp.pi
@@ -1118,9 +807,9 @@ class Thermo(eqx.Module):
     @staticmethod
     def _qed_eos_alpha(tplmev, m_e, s):
         """
-        O(alpha) corrections of ``Thermo.qed_eos_corrections`` from the integrals of
-        ``Thermo._qed_moments``; the self-energies are momentum-independent, so they factor out
-        of every integral.
+        Momentum-independent O(alpha) QED corrections to the equation of state from the
+        integrals of ``Thermo._qed_moments``; the self-energies are momentum-independent, so
+        they factor out of every integral.
 
         Parameters
         ----------
@@ -1134,7 +823,9 @@ class Thermo(eqx.Module):
         Returns
         -------
         tuple of float
-            As ``Thermo.qed_eos_corrections``.
+            (d_rho_gamma, d_P_gamma, d_drho_gamma_dT, d_rho_e, d_P_e, d_drho_e_dT): corrections
+            to the energy density and pressure in MeV^4 and to drho/dT in MeV^3, for the
+            photons and then for the e+e- gas.
         """
         I1, I2, I3, I4, I5, Sg = s[0], s[1], s[2], s[3], s[4], s[5]
         dmeeps2, dmedteps, dmedt2, dmgeps2, dmgdteps, dmgdt2 = Thermo._mass_renorm(
@@ -1153,7 +844,8 @@ class Thermo(eqx.Module):
         """
         O(e^3) corrections from the integral J(mt) and its first two mt derivatives.
 
-        delta P = c T^4 J^(3/2) with c = e^3/(12 pi^4); delta rho = T dP/dT - P and
+        delta P = c T^4 J^(3/2) with c = e^3/(12 pi^4) (equation 4.24 of Bennett et al.,
+        arXiv:1911.04504, as implemented in LINX); delta rho = T dP/dT - P and
         delta(drho/dT) = T d^2P/dT^2, with dJ/dT through mt = m_e/T.
 
         Parameters
@@ -1251,8 +943,7 @@ class Thermo(eqx.Module):
             C, drho_dTcm = jax.grad(rho_free, (0, 1))(T_pl, T_cm)
             S = -T_cm * drho_dTcm
         if self.use_renorm:
-            drho, dP, dC = self.qed_plasma_deltas(T_pl, phie, pdep=self.renorm_pdep, m_e=m_e,
-                                                  nlo=self.qed_nlo)
+            drho, dP, dC = self.qed_plasma_deltas(T_pl, phie, m_e=m_e)
             rho, P, C = rho + drho, P + dP, C + dC
         return rho, P, C, S
 
