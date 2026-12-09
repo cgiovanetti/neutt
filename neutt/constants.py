@@ -41,8 +41,3 @@ RATIO_TODAY_SM = 1.3979608
 N_GAMMA = 2.0 * ZETA3 / PI**2 # n_γ = N_GAMMA·T³ (g = 2).
 K_BOLTZMANN = 8.617333262e-11   # [MeV/K]
 T0CMB = 2.7255 * K_BOLTZMANN    # FIRAS CMB temperature today [MeV]
-
-# Occupation cutoff hardcoded at E/T = 300.
-_FD_CUTOFF = 300.0
-
-_EXP_MAX = 709.0   # largest exp argument kept when building distributions (exp(709.8) overflows float64)
