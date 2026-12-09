@@ -82,9 +82,10 @@ class Thermo(eqx.Module):
         Energy density of inert dark radiation (LINX's Delt_Neff_init). Static.
     nb_tcm3(eta0)
         Comoving baryon number density at this model's ``ratio_today``.
-    rho_electron(T, phi, m)
-        Energy density of electrons and positrons.
-    plasma_eos(T, phi, m)
+    electron_gas(T, phi, m)
+        Energy density, pressure and heat capacity at fixed phi of electrons and
+        positrons.
+    rho_p_drhodT_EM(T, phi, m)
         Energy density, pressure and heat capacity at fixed phi of the photon and e+e-
         gas, without QED corrections.
     net_electron_number_over_T3(phi, mt)
@@ -323,28 +324,24 @@ class Thermo(eqx.Module):
 
     def _occupations(self, E, phie):
         """
-        Summed e+e- occupation and the exp(E)-weighted squares of the QED integrals.
+        Summed e+e- occupation and minus its energy derivative.
 
         Parameters
         ----------
         E : float or array
-            Energy over temperature E/T_pl.
+            Energy over temperature E/T.
         phie : float
-            Electron degeneracy mu_e/T_pl.
+            Electron degeneracy mu_e/T.
 
         Returns
         -------
         tuple of float or array
-            (n_e- + n_e+, exp(E)(e^-phi n_e-^2 + e^phi n_e+^2)), with the second component
-            zero above ``fd_cutoff``
+            (n_e- + n_e+, n_e-(1 - n_e-) + n_e+(1 - n_e+)); the second is -d(n_e- + n_e+)/dE. 
+            Both are zero where the occupations have cutoffs.
         """
         occ1 = self._fd(E, phie)              # e- (etadeg = +phie)
         occ2 = self._fd(E, -phie)             # e+ (etadeg = -phie)
-        in_range = E <= self.fd_cutoff
-        exp_E = jnp.exp(jnp.where(in_range, E, 0.0))
-        occ_sq = jnp.where(in_range,
-                           exp_E * (jnp.exp(-phie) * occ1**2 + jnp.exp(phie) * occ2**2), 0.0) # we will need this for QED moments/corrections
-        return occ1 + occ2, occ_sq
+        return occ1 + occ2, occ1 * (1.0 - occ1) + occ2 * (1.0 - occ2)
 
     def _be(self, x):
         """
@@ -411,39 +408,10 @@ class Thermo(eqx.Module):
 
     # ---- free-gas e± and γ ----------------------------------------------------------------------
 
-    def _electron_gas(self, T, phi, m):
+    def electron_gas(self, T, phi=0.0, m=M_ELECTRON):
         """
-        Energy density, pressure and heat capacity at fixed phi of the e+e- gas, in one
-        reduction over the free-gas rule.
-
-        Parameters
-        ----------
-        T : float
-            Plasma temperature in MeV.
-        phi : float
-            Electron degeneracy mu_e/T.
-        m : float
-            Electron mass in MeV.
-
-        Returns
-        -------
-        tuple of float
-            (rho, P, drho/dT at fixed phi) in MeV^4, MeV^4 and MeV^3.
-        """
-        x, w = self.x_free, self.w_free
-        z = m / T
-        e2 = x**2 + z**2
-        e = jnp.sqrt(e2)                        # E/T
-        f, fbar = self._fd(e, phi), self._fd(e, -phi)     # electrons, positrons
-        rows = jnp.stack([x**2 * e * (f + fbar),
-                          x**4 / e * (f + fbar),
-                          x**2 * e2 * (f * (1.0 - f) + fbar * (1.0 - fbar))])
-        s = jnp.sum(w * rows, axis=-1) / jnp.pi**2
-        return T**4 * s[0], T**4 / 3.0 * s[1], T**3 * s[2]
-
-    def rho_electron(self, T, phi=0.0, m=M_ELECTRON):
-        """
-        Energy density of electrons and positrons.
+        Energy density, pressure and heat capacity at fixed phi of electrons and positrons,
+        in one reduction over the free-gas rule.
 
         Parameters
         ----------
@@ -456,12 +424,22 @@ class Thermo(eqx.Module):
 
         Returns
         -------
-        float
-            Units of MeV^4.
+        tuple of float
+            (rho, P, drho/dT at fixed phi) in MeV^4, MeV^4 and MeV^3.
         """
-        return self._electron_gas(T, phi, m)[0]
+        # NOTE: this is distinct from the Bessel series expansion used to 
+        # approximate integrals of thermodynamic quantities in LINX.  This
+        # quadrature is valid at any phi.
+        x, w = self.x_free, self.w_free
+        z = m / T
+        e2 = x**2 + z**2
+        e = jnp.sqrt(e2) # E/T
+        occ, occ_deriv = self._occupations(e, phi) # electrons + positrons
+        rows = jnp.stack([x**2 * e * occ, x**4 / e * occ, x**2 * e2 * occ_deriv])
+        s = jnp.sum(w * rows, axis=-1) / jnp.pi**2
+        return T**4 * s[0], T**4 / 3.0 * s[1], T**3 * s[2]
 
-    def plasma_eos(self, T, phi=0.0, m=M_ELECTRON):
+    def rho_p_drhodT_EM(self, T, phi=0.0, m=M_ELECTRON):
         """
         Energy density, pressure and heat capacity at fixed phi of the photon and e+e- gas,
         without QED corrections.
@@ -480,7 +458,7 @@ class Thermo(eqx.Module):
         tuple of float
             (rho, P, drho/dT at fixed phi) in MeV^4, MeV^4 and MeV^3.
         """
-        rho_e, P_e, C_e = self._electron_gas(T, phi, m)
+        rho_e, P_e, C_e = self.electron_gas(T, phi, m)
         return (self.rho_gamma(T) + rho_e, self.pressure_gamma(T) + P_e,
                 4.0 * jnp.pi**2 * T**3 / 15.0 + C_e)
 
@@ -612,15 +590,16 @@ class Thermo(eqx.Module):
         -------
         array
             Shape (6,), or (9,) with ``nlo``; dimensionless. With mt = m_e/T_pl,
-            E = sqrt(x^2 + mt^2), n = n_e- + n_e+ and q = exp(E)(e^-phi n_e-^2 + e^phi n_e+^2):
+            E = sqrt(x^2 + mt^2), n = n_e- + n_e+ and q = -dn/dE (``_occupations``):
             the quadratures of x^2/E n, (2x^2 + mt^2)/E n, q, E n, E^2 q and x n_gamma; then
             J = quadrature of ``_e3_integrand``, dJ/dmt and d^2J/dmt^2.
         """
         x, w = self.x_qed, self.w_qed
         mt = jnp.asarray(m_e / tplmev)
         E = jnp.sqrt(x**2 + mt**2)
-        occ, occ_sq = self._occupations(E, phie)
-        rows = [x**2 / E * occ, (2.0 * x**2 + mt**2) / E * occ, occ_sq, E * occ, E**2 * occ_sq,
+        occ, occ_deriv = self._occupations(E, phie)
+        rows = [x**2 / E * occ, (2.0 * x**2 + mt**2) / E * occ, occ_deriv, E * occ,
+                E**2 * occ_deriv,
                 x * self._be(x)]
         if nlo:
             def j(z):
@@ -676,7 +655,7 @@ class Thermo(eqx.Module):
         dy = jnp.concatenate([w_lg, w_lg, w_lag], axis=1)
 
         E = jnp.sqrt(y**2 + mt**2)
-        osum, osq = self._occupations(E, phie)
+        occ, occ_deriv = self._occupations(E, phie)
 
         # 1/(peps ± y) factors: no node sits on y = peps, and the reflected pairs cancel the pole.
         d = p - y
@@ -687,11 +666,11 @@ class Thermo(eqx.Module):
 
         y_in = y < self.fd_cutoff                            # occupation cutoff (intval4/5 only)
 
-        return jnp.stack([dy * y / E * lg * osum,
-                          dy * E * (ip + im) * osum,
-                          dy * y / E * (ip - im) * osum,
-                          jnp.where(y_in, dy * (y**2 + mt**2) * (ip + im) * osq, 0.0),
-                          jnp.where(y_in, dy * y * (ip - im) * osq, 0.0)])
+        return jnp.stack([dy * y / E * lg * occ,
+                          dy * E * (ip + im) * occ,
+                          dy * y / E * (ip - im) * occ,
+                          jnp.where(y_in, dy * (y**2 + mt**2) * (ip + im) * occ_deriv, 0.0),
+                          jnp.where(y_in, dy * y * (ip - im) * occ_deriv, 0.0)])
 
     # ---- finite-T QED corrections to the e±/γ EoS ------------------------------------------------
 
@@ -726,12 +705,12 @@ class Thermo(eqx.Module):
 
         mt = m_e / tplmev
         exm = jnp.sqrt(x**2 + mt**2)
-        occ_e, occ_sq = self._occupations(exm, phie)
+        occ, occ_deriv = self._occupations(exm, phie)
 
         r = self._pdep_integrands(tplmev, phie, x[:, None], m_e)        # (5, K, M)
         nz = x != 0.0                                                     # peps==0 -> dmep = 0
-        a = jnp.where(nz, -dx / 4.0 * occ_e, 0.0)[:, None]                # outer weights (K, 1)
-        b = jnp.where(nz, -dx / 4.0 * exm**2 * occ_sq, 0.0)[:, None]
+        a = jnp.where(nz, -dx / 4.0 * occ, 0.0)[:, None]                # outer weights (K, 1)
+        b = jnp.where(nz, -dx / 4.0 * exm**2 * occ_deriv, 0.0)[:, None]
         xe, e = (x / exm)[:, None], exm[:, None]
         rows = jnp.stack([a * (xe * (r[0] + r[1]) + e * r[2]),
                           a * xe * r[0],
@@ -760,7 +739,7 @@ class Thermo(eqx.Module):
         -------
         tuple of float
             (delta_rho, delta_P, delta_drho_dT) in MeV^4, MeV^4 and MeV^3, to be added to
-            those of ``plasma_eos``.
+            those of ``rho_p_drhodT_EM``.
         """
         s = self._qed_moments(tplmev, phie, m_e, self.qed_nlo)
         d = self._qed_eos_alpha(tplmev, m_e, s)
@@ -784,7 +763,7 @@ class Thermo(eqx.Module):
         Parameters
         ----------
         intval, intvaldt, intvaldt2 : float
-            Quadratures of x^2/E n, (2x^2 + mt^2)/E n and mt^2 exp(E)(e^-phi n_e-^2 + e^phi n_e+^2).
+            Quadratures of x^2/E n, (2x^2 + mt^2)/E n and -mt^2 dn/dE.
 
         Returns
         -------
@@ -933,11 +912,11 @@ class Thermo(eqx.Module):
             (rho, P, C, S) in MeV^4, MeV^4, MeV^3 and MeV^4.
         """
         phie = self.phie_at(T_pl, T_cm, eta0, q_baryon, m_e)
-        rho, P, C = self.plasma_eos(T_pl, phie, m_e)
+        rho, P, C = self.rho_p_drhodT_EM(T_pl, phie, m_e)
         S = 0.0
         if self.phie == "auto":
             def rho_free(T, Tcm):
-                return self.plasma_eos(T, self.phie_at(T, Tcm, eta0, q_baryon, m_e), m_e)[0]
+                return self.rho_p_drhodT_EM(T, self.phie_at(T, Tcm, eta0, q_baryon, m_e), m_e)[0]
 
             C, drho_dTcm = jax.grad(rho_free, (0, 1))(T_pl, T_cm)
             S = -T_cm * drho_dTcm

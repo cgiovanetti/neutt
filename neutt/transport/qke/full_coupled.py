@@ -485,8 +485,8 @@ def make_full_coupled_solver(grid=None, *, thermo=None, mixing=True, include_mat
     def _hamiltonian(T_cm, T_pl, me, eta0, q_baryon, th, sia=z33, sis=z33, asym_scale=1.0):
         """Coherent H (2,N,3,3) [s⁻¹]: vacuum [+ thermal MSW] [+ asymmetric MSW]; ν–ν terms zero."""
         if include_matter:
-            # rho_electron returns e⁻+e⁺, so a single call is the full e± density.
-            therm = th.rho_electron(T_pl, th.phie_at(T_pl, T_cm, eta0, q_baryon, me), me)
+            # electron_gas returns e⁻+e⁺, so its energy density is the full e± density.
+            therm = th.electron_gas(T_pl, th.phie_at(T_pl, T_cm, eta0, q_baryon, me), me)[0]
             _, mats = coherent.matter_terms(therm, 0.0)
         else:
             mats = z33
