@@ -26,6 +26,7 @@ DELTA_M2_31 = 2.59e-15       # [MeV²]
 # --- mathematical constants --- # CG: definitely pi does not need to be here.  zeta3 might also be accessible elsehwere?
 PI = 3.1415926535897932
 ZETA3 = 1.202056903159594
+E_CHARGE3 = (4.0 * PI * ALPHA_FS) ** 1.5   # e³, in the O(e³) QED pressure
 
 # composite Boole's rule: interior weights (×h) cycled over panels, end points 14/45
 BR_COEFFS = (64.0 / 45.0, 24.0 / 45.0, 64.0 / 45.0, 28.0 / 45.0)
@@ -35,10 +36,15 @@ BR_END = 14.0 / 45.0
 # Present baryon-to-photon ratio n_b/n_γ, LINX's const.eta0 (Ω_b h² = 0.02242); the coupled LINX
 # solve passes its own value.
 ETA0_DEFAULT = 6.0913e-10
+# Standard-Model T_γ/T_cm after e± annihilation, from this code's reference solve; converts η0 to n_b.
+RATIO_TODAY_SM = 1.3979608
+# N_eff = NEFF_NORM·ρ_ν/ρ_γ, (8/7)(11/4)^{4/3}.
+NEFF_NORM = (8.0 / 7.0) * (11.0 / 4.0) ** (4.0 / 3.0)
+# LINX's Delt_Neff_init convention: ρ_DR = Δ·DR_DNEFF_FACTOR·(7/8)(π²/15)T_cm⁴, (4/11)^{4/3}.
+DR_DNEFF_FACTOR = (4.0 / 11.0) ** (4.0 / 3.0)
 N_GAMMA = 2.0 * ZETA3 / PI**2 # n_γ = N_GAMMA·T³ (g = 2).
 K_BOLTZMANN = 8.617333262e-11   # [MeV/K]
 T0CMB = 2.7255 * K_BOLTZMANN    # FIRAS CMB temperature today [MeV]
-_N_NU_DEFAULT = 3.0  # thermally populated flavours (ν + ν̄ each)
 
 # Occupation cutoff hardcoded at E/T = 300.
 _FD_CUTOFF = 300.0

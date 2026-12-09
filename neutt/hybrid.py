@@ -22,8 +22,8 @@ import jax.numpy as jnp
 
 from . import compiling
 from .constants import ETA0_DEFAULT, M_ELECTRON
-from .decoupling import make_rhs, make_split_rates, nanrobust_rms_norm, neff_from_spectrum
-from .thermo import Thermo, eta0_from_nb_tcm3
+from .decoupling import make_rhs, make_split_rates, nanrobust_rms_norm
+from .thermo import Thermo
 from .grid import make_eps_grid
 from .transport import assemble as A
 from .transport.nunu import build_nunu_kernel
@@ -61,13 +61,13 @@ def head_edges(lna_sw, n_head, power=1.0):
 
 def make_hybrid_solver(grid=None, *, thermo=None, lna_sw=1.5, n_head=1600, head_power=1.0,
                        n_save_head=128, n_save_tail=128,
-                       use_sched=True, use_renorm=True, renorm_pdep=True, qed_nlo=True,
-                       nuratiotol=None, tcm_cutoff=0.015, phie=0.0, eta0=None, q_baryon=0.5,
+                       use_sched=True, nuratiotol=None, tcm_cutoff=0.015, eta0=None, q_baryon=0.5,
                        xi=(0.0, 0.0, 0.0), lag_tail_fix=True,
                        max_steps=50_000, pcoeff=0.4, icoeff=0.3, dcoeff=0.0, throw=True):
     """Build the kernels, noise floor and initial state once; return a jitted ``solve``.
 
-    The physics options (use_sched … q_baryon, lag_tail_fix) are those of make_rhs /
+    ``thermo`` (default ``Thermo()``) is the plasma model, including φ_e and the finite-T QED
+    options.  The other physics options (use_sched … q_baryon, lag_tail_fix) are those of make_rhs /
     make_split_rates, identical in head and tail; max_steps and the PID coefficients set the tail's step-size controller.
     ``throw`` (default True) raises on a failed tail solve; False returns the partial result with
     ``tail_ok`` False instead.
@@ -152,11 +152,9 @@ def make_hybrid_solver(grid=None, *, thermo=None, lna_sw=1.5, n_head=1600, head_
                                             use_sched=use_sched, lag_tail_fix=lag_tail_fix)
             occ_use = A.equilibrium_occ(grid, xi=_xi)
         split = make_split_rates(grid, prec_use, nunu_kernel, nunubar_kernel, T_init,
-                                 nuratiotol, use_renorm, use_sched=use_sched,
-                                 renorm_pdep=renorm_pdep, qed_nlo=qed_nlo, tcm_cutoff=tcm_cutoff,
-                                 phie=phie, eta0=eta0, q_baryon=q_baryon,
-                                 delta_neff_init=delta_neff_init, me=me, lag_tail_fix=lag_tail_fix,
-                                 thermo=thermo_use)
+                                 thermo=thermo_use, nuratiotol=nuratiotol, use_sched=use_sched,
+                                 tcm_cutoff=tcm_cutoff, eta0=eta0, q_baryon=q_baryon,
+                                 delta_neff_init=delta_neff_init, me=me, lag_tail_fix=lag_tail_fix)
 
         # ---- expMid head: fixed graded steps over [0, lna_sw] ----
         def body(carry, x):
@@ -192,11 +190,10 @@ def make_hybrid_solver(grid=None, *, thermo=None, lna_sw=1.5, n_head=1600, head_
               "f": jnp.where(qualified, f_sw, occ_use)}
         dt0 = jnp.where(qualified, 1e-3, 1e-4)
         ts_tail = jnp.linspace(t0, lna_max, n_save_tail)
-        rhs = make_rhs(grid, prec_use, nunu_kernel, nunubar_kernel, T_init,
-                       nuratiotol, use_renorm, use_sched=use_sched,
-                       renorm_pdep=renorm_pdep, qed_nlo=qed_nlo, tcm_cutoff=tcm_cutoff,
-                       phie=phie, eta0=eta0, q_baryon=q_baryon, delta_neff_init=delta_neff_init, me=me,
-                       lag_tail_fix=lag_tail_fix, thermo=thermo_use)
+        rhs = make_rhs(grid, prec_use, nunu_kernel, nunubar_kernel, T_init, thermo=thermo_use,
+                       nuratiotol=nuratiotol, use_sched=use_sched, tcm_cutoff=tcm_cutoff,
+                       eta0=eta0, q_baryon=q_baryon, delta_neff_init=delta_neff_init, me=me,
+                       lag_tail_fix=lag_tail_fix)
         sol = diffrax.diffeqsolve(
             diffrax.ODETerm(rhs), diffrax.Tsit5(), t0=t0, t1=lna_max, dt0=dt0, y0=y0,
             saveat=diffrax.SaveAt(ts=ts_tail),
@@ -225,8 +222,9 @@ def make_hybrid_solver(grid=None, *, thermo=None, lna_sw=1.5, n_head=1600, head_
         return {"lna": lna, "T_pl": T_pl, "T_cm": T_cm, "ratio": T_pl / T_cm,
                 "f_traj": f_traj, "f_final": f_fin,
                 "ratio_final": T_fin / T_cm_fin,
-                "eta0_final": eta0_from_nb_tcm3(thermo_use.nb_tcm3(eta0), T_fin / T_cm_fin),
-                "neff_final": neff_from_spectrum(grid, f_fin, T_cm_fin, T_fin),
+                "eta0_final": thermo_use.eta0_from_nb_tcm3(thermo_use.nb_tcm3(eta0),
+                                                            T_fin / T_cm_fin),
+                "neff_final": thermo_use.neff_from_spectrum(grid, f_fin, T_cm_fin, T_fin),
                 "qualified": qualified, "qss_dist": qss_dist,
                 "head_T_ok": T_ok, "head_f_finite": f_finite,
                 "head_n_neg": n_neg, "head_n_super": n_super,
