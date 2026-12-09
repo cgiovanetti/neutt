@@ -335,16 +335,15 @@ class Thermo(eqx.Module):
         Returns
         -------
         tuple of float or array
-            (n_e- + n_e+, exp(E)(e^-phi n_e-^2 + e^phi n_e+^2)), the second zero above
-            ``fd_cutoff`` with the exp argument masked, so the tail stays 0 instead of
-            inf * 0 = NaN once exp(E) overflows.
+            (n_e- + n_e+, exp(E)(e^-phi n_e-^2 + e^phi n_e+^2)), with the second component
+            zero above ``fd_cutoff``
         """
         occ1 = self._fd(E, phie)              # e- (etadeg = +phie)
         occ2 = self._fd(E, -phie)             # e+ (etadeg = -phie)
         in_range = E <= self.fd_cutoff
         exp_E = jnp.exp(jnp.where(in_range, E, 0.0))
         occ_sq = jnp.where(in_range,
-                           exp_E * (jnp.exp(-phie) * occ1**2 + jnp.exp(phie) * occ2**2), 0.0)
+                           exp_E * (jnp.exp(-phie) * occ1**2 + jnp.exp(phie) * occ2**2), 0.0) # we will need this for QED moments/corrections
         return occ1 + occ2, occ_sq
 
     def _be(self, x):
