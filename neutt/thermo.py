@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 
 from .constants import (ALPHA_FS, E_CHARGE3, ETA0_DEFAULT, HBAR, M_ELECTRON, MPL,
-                        N_GAMMA, RATIO_TODAY_SM, T0CMB, ZETA3, _EXP_MAX, _FD_CUTOFF)
+                        N_GAMMA, RATIO_TODAY_SM, T0CMB, ZETA3)
 from .grid import gauss_laguerre_plain, legendre_canonical
 
 
@@ -20,7 +20,7 @@ class Thermo(eqx.Module):
     The Gauss rules used by the energy-density, degeneracy and QED integrals are built
     once at construction and shared by every method. 
 
-    Parameters
+    Attributes
     ----------
     phie : float or "auto", optional
         Electron degeneracy mu_e/T_pl: a fixed value, or "auto" for charge neutrality
@@ -33,10 +33,10 @@ class Thermo(eqx.Module):
     qed_nlo : bool, optional
         Include the O(e^3) QED term. Default is True.
     N_qed : int, optional
-        Number of Gauss-Laguerre nodes for the electron degeneracy and the QED 
-        corrections.  Default is 80.
+        Number of Gauss-Laguerre nodes for the electron degeneracy and the QED
+        corrections. Default is 80.
     N_free : int, optional
-        Number of Gauss-Laguerre nodes for the free-gas equation of state. Default 
+        Number of Gauss-Laguerre nodes for the free-gas equation of state. Default
         is 100.
     N_lg : int, optional
         Number of Gauss-Legendre nodes of the inner integral of the momentum-
@@ -46,7 +46,89 @@ class Thermo(eqx.Module):
         self-energy. Default is 100.
     ratio_today : float, optional
         T_gamma/T_cm after e+e- annihilation, which converts eta0 to the comoving
-        baryon density. Default is the Standard-Model value.
+        baryon density. Default is the Standard-Model value. Traced, not static: a solve
+        can replace it per call (``eqx.tree_at``) without recompiling.
+    fd_cutoff : float, optional
+        Occupation cutoff in E/T: occupations above it are set to zero. Default is 300.
+    exp_max : float, optional
+        Largest exponent kept in the free-gas occupations (exp(709.8) overflows float64).
+        Default is 709.
+    x_qed, w_qed : array
+        Gauss-Laguerre nodes and weights, shape (N_qed,), with exp(x) folded into the
+        weights so that sum(w f(x)) approximates the integral of f over [0, infinity).
+        Built at construction; used by ``solve_phie`` and the QED integrals.
+    x_free, w_free : array
+        The same rule with N_free nodes, for the free-gas equation of state.
+    t_lg, w_lg : array
+        Gauss-Legendre nodes and weights on [-1, 1], shape (N_lg,), for the inner integral
+        of the momentum-dependent self-energy below its singularity.
+    t_lag, w_lag : array
+        Gauss-Laguerre nodes and weights (exp(x) folded in), shape (N_lag,), for the tail
+        of that inner integral.
+
+    Methods
+    -------
+    rho_gamma(T)
+        Photon energy density. Static.
+    pressure_gamma(T)
+        Photon pressure. Static.
+    hubble(rho_tot)
+        Hubble rate of a total energy density. Static.
+    nb_over_Tcm3(eta0, ratio_today)
+        Comoving baryon number density n_b/T_cm^3. Static.
+    eta0_from_nb_tcm3(nb_tcm3, ratio_today)
+        Present baryon-to-photon ratio of a comoving baryon density. Static.
+    rho_nu_from_spectrum(grid, occ, T_cm)
+        Neutrino energy density of a spectrum on the comoving grid. Static.
+    neff_from_spectrum(grid, occ, T_cm, T_pl)
+        N_eff of a spectrum. Static.
+    rho_dr(delta_neff_init, T_cm)
+        Energy density of inert dark radiation (LINX's Delt_Neff_init). Static.
+    nb_tcm3(eta0)
+        Comoving baryon number density at this model's ``ratio_today``.
+    rho_electron(T, phi, m)
+        Energy density of electrons and positrons.
+    pressure_electron(T, phi, m)
+        Pressure of electrons and positrons.
+    plasma_eos(T, phi, m)
+        Energy density, pressure and heat capacity at fixed phi of the photon and e+e-
+        gas, without QED corrections.
+    rho_plasma(T, phi, m)
+        Energy density of the photon and e+e- gas, without QED corrections.
+    pressure_plasma(T, phi, m)
+        Pressure of the photon and e+e- gas, without QED corrections.
+    drho_plasma_dT(T, m)
+        Heat capacity of the photon and e+e- gas at zero degeneracy, without QED
+        corrections.
+    net_electron_number_over_T3(phi, mt)
+        Net electron number density (n_e- - n_e+)/T^3.
+    solve_phie(tplmev, tcmpl, eta0, q_baryon, m_e, n_newton)
+        Electron degeneracy from charge neutrality with the baryons.
+    get_eg_mass_renorm(tplmev, phie, m_e)
+        Momentum-independent thermal self-energies of the electron and the photon.
+    delta_me2(tplmev, phie, m_e)
+        Electron thermal mass squared.
+    delta_mg2(tplmev, phie, m_e)
+        Photon thermal mass squared.
+    get_e_mass_pdep(tplmev, phie, peps, m_e)
+        Momentum-dependent thermal correction to the electron mass and its derivatives.
+    qed_eos_corrections(tplmev, phie, m_e)
+        Momentum-independent O(alpha) QED corrections to the equation of state.
+    qed_eos_pdep_corrections(tplmev, phie, m_e)
+        Momentum-dependent O(alpha) QED corrections to the e+e- equation of state.
+    qed_eos_e3_pressure(tplmev, m_e)
+        O(e^3) QED correction to the plasma pressure.
+    qed_eos_e3_deltas(tplmev, m_e)
+        O(e^3) QED corrections to the equation of state.
+    qed_plasma_deltas(tplmev, phie, pdep, m_e, nlo)
+        Total QED corrections to the energy density, pressure and heat capacity.
+    phie_at(T_pl, T_cm, eta0, q_baryon, m_e)
+        Electron degeneracy at a state, per the ``phie`` setting.
+    eos(T_pl, T_cm, eta0, q_baryon, m_e)
+        Energy density, pressure, drho/dT_pl at fixed T_cm and drho/dln a at fixed T_pl,
+        with the QED corrections per the settings.
+    background(T_pl, T_cm, rho_nu, drho_nu_dt, rho_dr, eta0, q_baryon, m_e)
+        Hubble rate and dT_pl/dln a.
 
     Notes
     -----
@@ -60,6 +142,8 @@ class Thermo(eqx.Module):
     N_free: int = eqx.field(static=True)
     N_lg: int = eqx.field(static=True)
     N_lag: int = eqx.field(static=True)
+    fd_cutoff: float = eqx.field(static=True)
+    exp_max: float = eqx.field(static=True)
     x_qed: jnp.ndarray
     w_qed: jnp.ndarray
     x_free: jnp.ndarray
@@ -75,7 +159,8 @@ class Thermo(eqx.Module):
     qed_nlo: bool = eqx.field(static=True)
 
     def __init__(self, phie=0.0, use_renorm=True, renorm_pdep=True, qed_nlo=True,
-                 N_qed=80, N_free=100, N_lg=50, N_lag=100, ratio_today=RATIO_TODAY_SM):
+                 N_qed=80, N_free=100, N_lg=50, N_lag=100, ratio_today=RATIO_TODAY_SM,
+                 fd_cutoff=300.0, exp_max=709.0):
         if not (phie == "auto" or isinstance(phie, (int, float))):
             raise ValueError(f'phie must be a float or "auto", got {phie!r}')
         self.phie = phie if phie == "auto" else float(phie)
@@ -87,6 +172,7 @@ class Thermo(eqx.Module):
         self.t_lg, self.w_lg = legendre_canonical(self.N_lg)
         self.t_lag, self.w_lag = gauss_laguerre_plain(self.N_lag)
         self.ratio_today = ratio_today
+        self.fd_cutoff, self.exp_max = float(fd_cutoff), float(exp_max)
 
     # ---- closed forms -------------------------------------------------------------------------
 
@@ -263,8 +349,7 @@ class Thermo(eqx.Module):
 
     # ---- occupations --------------------------------------------------------------------------
 
-    @staticmethod
-    def _fd(arg, phi):
+    def _fd(self, arg, phi):
         """
         Fermi-Dirac occupation 1/(exp(arg - phi) + 1).
 
@@ -284,11 +369,10 @@ class Thermo(eqx.Module):
             Dimensionless.
         """
         x = arg - phi
-        ok = ~(x > _EXP_MAX)
+        ok = ~(x > self.exp_max)
         return jnp.where(ok, 1.0 / (jnp.exp(jnp.where(ok, x, 0.0)) + 1.0), 0.0)
 
-    @staticmethod
-    def _fd_equil(E, phie):
+    def _fd_equil(self, E, phie):
         """
         Fermi-Dirac occupation 1/(exp(E - phie) + 1) with the occupation cutoff.
 
@@ -307,12 +391,11 @@ class Thermo(eqx.Module):
         float or array
             Dimensionless.
         """
-        keep = E <= _FD_CUTOFF
+        keep = E <= self.fd_cutoff
         f = 1.0 / (jnp.exp(jnp.where(keep, E, 0.0) - phie) + 1.0)   # masked: finite AD tangents
         return jnp.where(keep, f, 0.0)
 
-    @staticmethod
-    def _be(x):
+    def _be(self, x):
         """
         Bose-Einstein occupation 1/(exp(x) - 1) with the occupation cutoff.
 
@@ -329,10 +412,9 @@ class Thermo(eqx.Module):
             Dimensionless.
         """
         f = 1.0 / (jnp.exp(x) - 1.0)
-        return jnp.where((x > 0.0) & (x <= _FD_CUTOFF), f, 0.0)
+        return jnp.where((x > 0.0) & (x <= self.fd_cutoff), f, 0.0)
 
-    @staticmethod
-    def _e3_integrand(x, mt):
+    def _e3_integrand(self, x, mt):
         """
         Integrand (2x^2 + mt^2)/E * 2/(exp(E) + 1) of the O(e^3) QED integral J, with
         E = sqrt(x^2 + mt^2).
@@ -353,7 +435,7 @@ class Thermo(eqx.Module):
             Dimensionless.
         """
         E = jnp.sqrt(x**2 + mt**2)
-        in_range = E <= _FD_CUTOFF
+        in_range = E <= self.fd_cutoff
         fd = jnp.where(in_range, 2.0 / (jnp.exp(jnp.where(in_range, E, 0.0)) + 1.0), 0.0)
         return (2.0 * x**2 + mt**2) / E * fd
 
@@ -551,7 +633,7 @@ class Thermo(eqx.Module):
         """
         x, w = self.x_qed, self.w_qed
         E = jnp.sqrt(x**2 + mt**2)
-        in_range = E < _FD_CUTOFF
+        in_range = E < self.fd_cutoff
         cE = jnp.cosh(jnp.where(in_range, E, 0.0))          # finite (cosh(0)=1 in masked bins)
         diff = jnp.sinh(phi) / (cE + jnp.cosh(phi))         # f(E−φ)−f(E+φ), cancellation-free
         diff = jnp.where(in_range, diff, 0.0)               # occupation cutoff
@@ -581,7 +663,7 @@ class Thermo(eqx.Module):
         """
         x, w = self.x_qed, self.w_qed
         E = jnp.sqrt(x**2 + mt**2)
-        in_range = E < _FD_CUTOFF
+        in_range = E < self.fd_cutoff
         cE = jnp.cosh(jnp.where(in_range, E, 0.0))
         cphi = jnp.cosh(phi)
         rows = jnp.stack([jnp.sinh(phi) / (cE + cphi), (cE * cphi + 1.0) / (cE + cphi) ** 2])
@@ -609,12 +691,12 @@ class Thermo(eqx.Module):
             Electron mass in MeV. Default is the bare mass.
         n_newton : int, optional
             Number of unrolled Newton steps. Default is 2; the seed is accurate enough that
-            one step reaches round-off from T_pl = 10 MeV down to m_e/_FD_CUTOFF.
+            one step reaches round-off from T_pl = 10 MeV down to m_e/fd_cutoff.
 
         Returns
         -------
         float
-            Dimensionless. NaN below T_pl = m_e/_FD_CUTOFF, where the occupation cutoff
+            Dimensionless. NaN below T_pl = m_e/fd_cutoff, where the occupation cutoff
             removes every quadrature node.
         """
         mt = m_e / tplmev
@@ -668,7 +750,7 @@ class Thermo(eqx.Module):
         occ = occ1 + occ2
         # exp(E)·(e^{−φ}occ1² + e^{φ}occ2²): mask the exp argument too, so the cutoff tail stays 0
         # instead of inf·0 = NaN once exp(E) overflows (E ≳ 709).
-        in_range = E <= _FD_CUTOFF
+        in_range = E <= self.fd_cutoff
         exp_E = jnp.exp(jnp.where(in_range, E, 0.0))
         occ_sq = jnp.where(in_range,
                            exp_E * (jnp.exp(-phie) * occ1**2 + jnp.exp(phie) * occ2**2), 0.0)
@@ -795,7 +877,7 @@ class Thermo(eqx.Module):
         occ2 = self._fd_equil(E, -phie)
         osum = occ1 + occ2
         # exp(E)·(e^{−φ}occ1² + e^{φ}occ2²), exp argument masked as in _qed_moments
-        in_range = E <= _FD_CUTOFF
+        in_range = E <= self.fd_cutoff
         exp_E = jnp.exp(jnp.where(in_range, E, 0.0))
         osq = jnp.where(in_range,
                         exp_E * (jnp.exp(-phie) * occ1**2 + jnp.exp(phie) * occ2**2), 0.0)
@@ -807,7 +889,7 @@ class Thermo(eqx.Module):
         lg = jnp.log((p + y) / jnp.abs(jnp.where(d != 0.0, d, 1.0)))
         lg = jnp.where(d != 0.0, lg, 0.0)
 
-        y_in = y < _FD_CUTOFF                            # occupation cutoff (intval4/5 only)
+        y_in = y < self.fd_cutoff                            # occupation cutoff (intval4/5 only)
 
         return jnp.stack([dy * y / E * lg * osum,
                           dy * E * (ip + im) * osum,
@@ -904,7 +986,7 @@ class Thermo(eqx.Module):
         occ2 = self._fd_equil(exm, -phie)
         occ_e = occ1 + occ2
         # exp(exm)·occ², exp argument masked as in _qed_moments
-        in_range = exm <= _FD_CUTOFF
+        in_range = exm <= self.fd_cutoff
         exp_exm = jnp.exp(jnp.where(in_range, exm, 0.0))
         occ_sq = jnp.where(in_range,
                            exp_exm * (jnp.exp(-phie) * occ1**2 + jnp.exp(phie) * occ2**2), 0.0)
