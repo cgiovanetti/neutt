@@ -38,10 +38,6 @@ BR_END = 14.0 / 45.0
 ETA0_DEFAULT = 6.0913e-10
 # Standard-Model T_γ/T_cm after e± annihilation, from this code's reference solve; converts η0 to n_b.
 RATIO_TODAY_SM = 1.3979608
-# N_eff = NEFF_NORM·ρ_ν/ρ_γ, (8/7)(11/4)^{4/3}.
-NEFF_NORM = (8.0 / 7.0) * (11.0 / 4.0) ** (4.0 / 3.0)
-# LINX's Delt_Neff_init convention: ρ_DR = Δ·DR_DNEFF_FACTOR·(7/8)(π²/15)T_cm⁴, (4/11)^{4/3}.
-DR_DNEFF_FACTOR = (4.0 / 11.0) ** (4.0 / 3.0)
 N_GAMMA = 2.0 * ZETA3 / PI**2 # n_γ = N_GAMMA·T³ (g = 2).
 K_BOLTZMANN = 8.617333262e-11   # [MeV/K]
 T0CMB = 2.7255 * K_BOLTZMANN    # FIRAS CMB temperature today [MeV]

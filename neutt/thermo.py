@@ -7,8 +7,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
-from .constants import (ALPHA_FS, DR_DNEFF_FACTOR, E_CHARGE3, ETA0_DEFAULT, HBAR, M_ELECTRON, MPL,
-                        N_GAMMA, NEFF_NORM, RATIO_TODAY_SM, T0CMB, ZETA3, _EXP_MAX, _FD_CUTOFF)
+from .constants import (ALPHA_FS, E_CHARGE3, ETA0_DEFAULT, HBAR, M_ELECTRON, MPL,
+                        N_GAMMA, RATIO_TODAY_SM, T0CMB, ZETA3, _EXP_MAX, _FD_CUTOFF)
 from .grid import gauss_laguerre_plain, legendre_canonical
 
 
@@ -18,10 +18,7 @@ class Thermo(eqx.Module):
     background it gives the transport (the Hubble rate and dT_pl/dln a).
 
     The Gauss rules used by the energy-density, degeneracy and QED integrals are built
-    once at construction and shared by every method. The settings of the plasma model
-    (``phie``, ``use_renorm``, ``renorm_pdep``, ``qed_nlo``) are fixed at construction and
-    read by ``phie_at``, ``eos`` and ``background``; every solver takes the model as its
-    ``thermo`` argument.
+    once at construction and shared by every method. 
 
     Parameters
     ----------
@@ -36,15 +33,16 @@ class Thermo(eqx.Module):
     qed_nlo : bool, optional
         Include the O(e^3) QED term. Default is True.
     N_qed : int, optional
-        Gauss-Laguerre nodes for the electron degeneracy and the QED corrections.
-        Default is 80.
+        Number of Gauss-Laguerre nodes for the electron degeneracy and the QED 
+        corrections.  Default is 80.
     N_free : int, optional
-        Gauss-Laguerre nodes for the free-gas equation of state. Default is 100.
+        Number of Gauss-Laguerre nodes for the free-gas equation of state. Default 
+        is 100.
     N_lg : int, optional
-        Gauss-Legendre nodes of the inner integral of the momentum-dependent
-        self-energy. Default is 50.
+        Number of Gauss-Legendre nodes of the inner integral of the momentum-
+        dependent self-energy. Default is 50.
     N_lag : int, optional
-        Gauss-Laguerre nodes of the inner integral of the momentum-dependent
+        Number of Gauss-Laguerre nodes of the inner integral of the momentum-dependent
         self-energy. Default is 100.
     ratio_today : float, optional
         T_gamma/T_cm after e+e- annihilation, which converts eta0 to the comoving
@@ -92,7 +90,7 @@ class Thermo(eqx.Module):
 
     # ---- closed forms -------------------------------------------------------------------------
 
-    @staticmethod
+    @staticmethod # static methods can be called without needing to build the whole object
     def rho_gamma(T):
         """
         Photon energy density.
@@ -211,7 +209,7 @@ class Thermo(eqx.Module):
         """
         eps = grid.abscissas
         w = grid.weights
-        occ = jnp.maximum(occ, 0.0)
+        occ = jnp.maximum(occ, 0.0) # shape (flavor, cp, N energy bins); need to sum all species' occupations first
         return T_cm**4 / (2.0 * jnp.pi**2) * jnp.sum(w * eps**3 * jnp.sum(occ, axis=(0, 1)))
 
     @staticmethod
@@ -237,12 +235,13 @@ class Thermo(eqx.Module):
         float
         """
         rho_nu = Thermo.rho_nu_from_spectrum(grid, occ, T_cm)
-        return NEFF_NORM * rho_nu / Thermo.rho_gamma(T_pl)
+        norm = (8.0 / 7.0) * (11.0 / 4.0) ** (4.0 / 3.0)
+        return norm * rho_nu / Thermo.rho_gamma(T_pl)
 
     @staticmethod
     def rho_dr(delta_neff_init, T_cm):
         """
-        Energy density of inert dark radiation in LINX's Delt_Neff_init convention.
+        Energy density of inert dark radiation.
 
         One unit of delta_neff_init is one fermionic degree of freedom at the start of the
         transport, carried with the (4/11)^(4/3) of the neutrinos relative to the photons.
@@ -250,7 +249,7 @@ class Thermo(eqx.Module):
         Parameters
         ----------
         delta_neff_init : float
-            Delta N_eff at the start of the transport (LINX's Delt_Neff_init).
+            Delta N_eff at the start of the transport.
         T_cm : float
             Comoving temperature in MeV.
 
@@ -259,7 +258,8 @@ class Thermo(eqx.Module):
         float
             Units of MeV^4.
         """
-        return delta_neff_init * DR_DNEFF_FACTOR * (7.0 / 8.0) * (jnp.pi**2 / 15.0) * T_cm**4
+        norm = (4.0 / 11.0) ** (4.0 / 3.0)
+        return delta_neff_init * norm * (7.0 / 8.0) * (jnp.pi**2 / 15.0) * T_cm**4
 
     # ---- occupations --------------------------------------------------------------------------
 
