@@ -1,5 +1,5 @@
 # import jax, neutt; from neutt.thermo import Thermo, ETA0_DEFAULT
-# th = Thermo(); f = jax.jit(lambda t: th.qed_plasma_deltas(t, th.solve_phie(t, 1.02, ETA0_DEFAULT)))
+# th = Thermo(); f = jax.jit(lambda T: th.qed_plasma_deltas(T, th.solve_phie(T, 1.02, ETA0_DEFAULT)))
 # with jax.log_compiles(True): print(f(1.0)); print(f(0.9))
 
 import diffrax
@@ -90,11 +90,11 @@ class Thermo(eqx.Module):
         gas, without QED corrections.
     net_electron_number_over_T3(phi, mt)
         Net electron number density (n_e- - n_e+)/T^3.
-    solve_phie(tplmev, tcmpl, eta0, q_baryon, m_e, n_newton)
+    solve_phie(T_pl, Tcm_over_Tpl, eta0, q_baryon, m_e, n_newton)
         Electron degeneracy from charge neutrality with the baryons.
-    qed_eos_pdep_corrections(tplmev, phie, m_e)
+    qed_eos_pdep_corrections(T_pl, phie, m_e)
         Momentum-dependent O(alpha) QED corrections to the e+e- equation of state.
-    qed_plasma_deltas(tplmev, phie, m_e)
+    qed_plasma_deltas(T_pl, phie, m_e)
         Total QED corrections to the energy density, pressure and heat capacity, per the
         ``renorm_pdep`` and ``qed_nlo`` settings.
     phie_at(T_pl, T_cm, eta0, q_baryon, m_e)
@@ -519,7 +519,7 @@ class Thermo(eqx.Module):
         integ = x**2 * (cE * cphi + 1.0) / (cE + cphi) ** 2
         return jnp.sum(w * jnp.where(in_range, integ, 0.0)) / jnp.pi**2
 
-    def solve_phie(self, tplmev, tcmpl, eta0, q_baryon=0.5, m_e=M_ELECTRON, n_newton=2):
+    def solve_phie(self, T_pl, Tcm_over_Tpl, eta0, q_baryon=0.5, m_e=M_ELECTRON, n_newton=2):
         """
         Electron degeneracy phi_e = mu_e/T_pl from charge neutrality with the baryons.
 
@@ -532,9 +532,9 @@ class Thermo(eqx.Module):
 
         Parameters
         ----------
-        tplmev : float
+        T_pl : float
             Plasma temperature in MeV.
-        tcmpl : float
+        Tcm_over_Tpl : float
             Ratio of comoving to plasma temperature T_cm/T_pl.
         eta0 : float
             Present baryon-to-photon ratio.
@@ -552,8 +552,8 @@ class Thermo(eqx.Module):
             Dimensionless. NaN below T_pl = m_e/fd_cutoff, where the occupation cutoff
             removes every quadrature node.
         """
-        mt = m_e / tplmev
-        target = q_baryon * self.nb_tcm3(eta0) * tcmpl**3        # (n_{e⁻}−n_{e⁺})/T_pl³ required
+        mt = m_e / T_pl
+        target = q_baryon * self.nb_tcm3(eta0) * Tcm_over_Tpl**3   # (n_{e⁻}−n_{e⁺})/T_pl³ required
 
         def residual(phi):
             return self.net_electron_number_over_T3(phi, mt) - target
@@ -572,13 +572,13 @@ class Thermo(eqx.Module):
 
     # ---- finite-T QED: the momentum-independent integrals ----------------------------------------
 
-    def _qed_moments(self, tplmev, phie, m_e, nlo):
+    def _qed_moments(self, T_pl, phie, m_e, nlo):
         """
         Every momentum-independent QED integral over the x_qed rule, in one reduction.
 
         Parameters
         ----------
-        tplmev : float
+        T_pl : float
             Plasma temperature in MeV.
         phie : float
             Electron degeneracy mu_e/T_pl.
@@ -596,7 +596,7 @@ class Thermo(eqx.Module):
             J = quadrature of ``_e3_integrand``, dJ/dmt and d^2J/dmt^2.
         """
         x, w = self.x_qed, self.w_qed
-        mt = jnp.asarray(m_e / tplmev)
+        mt = jnp.asarray(m_e / T_pl)
         E = jnp.sqrt(x**2 + mt**2)
         occ, occ_deriv = self._occupations(E, phie)
         rows = [x**2 / E * occ, (2.0 * x**2 + mt**2) / E * occ, occ_deriv, E * occ,
@@ -616,7 +616,7 @@ class Thermo(eqx.Module):
 
     # ---- momentum-dependent electron self-energy -------------------------------------------------
 
-    def _pdep_integrands(self, tplmev, phie, p, m_e):
+    def _pdep_integrands(self, T_pl, phie, p, m_e):
         """
         Weighted integrands of the five inner integrals of the momentum-dependent self-energy.
 
@@ -626,7 +626,7 @@ class Thermo(eqx.Module):
 
         Parameters
         ----------
-        tplmev : float
+        T_pl : float
             Plasma temperature in MeV.
         phie : float
             Electron degeneracy mu_e/T_pl.
@@ -643,7 +643,7 @@ class Thermo(eqx.Module):
         """
         t_lg, w_lg_c = self.t_lg, self.w_lg
         t_lag, w_lag_c = self.t_lag, self.w_lag
-        mt = m_e / tplmev
+        mt = m_e / T_pl
 
         # Inner abscissas/weights, broadcast over outer nodes -> (K, 2*n_lg + n_lag).
         y_lg1 = 0.5 * p * (1.0 + t_lg[None, :])         # Legendre [0, peps]      (j=1)
@@ -675,7 +675,7 @@ class Thermo(eqx.Module):
 
     # ---- finite-T QED corrections to the e±/γ EoS ------------------------------------------------
 
-    def qed_eos_pdep_corrections(self, tplmev, phie=0.0, m_e=M_ELECTRON):
+    def qed_eos_pdep_corrections(self, T_pl, phie=0.0, m_e=M_ELECTRON):
         """
         Momentum-dependent O(alpha) QED corrections to the e+e- equation of state.
 
@@ -683,7 +683,7 @@ class Thermo(eqx.Module):
 
         Parameters
         ----------
-        tplmev : float
+        T_pl : float
             Plasma temperature in MeV.
         phie : float, optional
             Electron degeneracy mu_e/T_pl. Default is 0.
@@ -704,11 +704,11 @@ class Thermo(eqx.Module):
         """
         x, dx = self.x_qed, self.w_qed
 
-        mt = m_e / tplmev
+        mt = m_e / T_pl
         exm = jnp.sqrt(x**2 + mt**2)
         occ, occ_deriv = self._occupations(exm, phie)
 
-        r = self._pdep_integrands(tplmev, phie, x[:, None], m_e)        # (5, K, M)
+        r = self._pdep_integrands(T_pl, phie, x[:, None], m_e)        # (5, K, M)
         nz = x != 0.0                                                     # peps==0 -> dmep = 0
         a = jnp.where(nz, -dx / 4.0 * occ, 0.0)[:, None]                # outer weights (K, 1)
         b = jnp.where(nz, -dx / 4.0 * exm**2 * occ_deriv, 0.0)[:, None]
@@ -718,9 +718,9 @@ class Thermo(eqx.Module):
                           a * (2.0 * xe * (r[0] + r[1]) + xe * r[3] + 2.0 * e * r[4]) + b * r[2]])
         s = jnp.sum(rows, axis=(1, 2))
         pref = -(mt**2) * ALPHA_FS / jnp.pi**3
-        return pref * tplmev**4 * s[0], pref * tplmev**4 * s[1], pref * tplmev**3 * s[2]
+        return pref * T_pl**4 * s[0], pref * T_pl**4 * s[1], pref * T_pl**3 * s[2]
 
-    def qed_plasma_deltas(self, tplmev, phie=0.0, m_e=M_ELECTRON):
+    def qed_plasma_deltas(self, T_pl, phie=0.0, m_e=M_ELECTRON):
         """
         Total QED corrections to the plasma energy density, pressure and heat capacity.
 
@@ -729,7 +729,7 @@ class Thermo(eqx.Module):
 
         Parameters
         ----------
-        tplmev : float
+        T_pl : float
             Plasma temperature in MeV.
         phie : float, optional
             Electron degeneracy mu_e/T_pl. Default is 0.
@@ -742,14 +742,14 @@ class Thermo(eqx.Module):
             (delta_rho, delta_P, delta_drho_dT) in MeV^4, MeV^4 and MeV^3, to be added to
             those of ``rho_p_drhodT_EM``.
         """
-        s = self._qed_moments(tplmev, phie, m_e, self.qed_nlo)
-        d = self._qed_eos_alpha(tplmev, m_e, s)
+        s = self._qed_moments(T_pl, phie, m_e, self.qed_nlo)
+        d = self._qed_eos_alpha(T_pl, m_e, s)
         rho, P, drho = d[0] + d[3], d[1] + d[4], d[2] + d[5]
         if self.renorm_pdep:
-            dp = self.qed_eos_pdep_corrections(tplmev, phie, m_e=m_e)
+            dp = self.qed_eos_pdep_corrections(T_pl, phie, m_e=m_e)
             rho, P, drho = rho + dp[0], P + dp[1], drho + dp[2]
         if self.qed_nlo:
-            e3 = self._qed_e3(tplmev, m_e, s[6], s[7], s[8])
+            e3 = self._qed_e3(T_pl, m_e, s[6], s[7], s[8])
             rho, P, drho = rho + e3[0], P + e3[1], drho + e3[2]
         return rho, P, drho
 
@@ -784,7 +784,7 @@ class Thermo(eqx.Module):
                 four_a_over_pi * (intvaldt + intvaldt2))
 
     @staticmethod
-    def _qed_eos_alpha(tplmev, m_e, s):
+    def _qed_eos_alpha(T_pl, m_e, s):
         """
         Momentum-independent O(alpha) QED corrections to the equation of state from the
         integrals of ``Thermo._qed_moments``; the self-energies are momentum-independent, so
@@ -792,7 +792,7 @@ class Thermo(eqx.Module):
 
         Parameters
         ----------
-        tplmev : float
+        T_pl : float
             Plasma temperature in MeV.
         m_e : float
             Electron mass in MeV.
@@ -808,9 +808,9 @@ class Thermo(eqx.Module):
         """
         I1, I2, I3, I4, I5, Sg = s[0], s[1], s[2], s[3], s[4], s[5]
         dmeeps2, dmedteps, dmedt2, dmgeps2, dmgdteps, dmgdt2 = Thermo._mass_renorm(
-            I1, I2, (m_e / tplmev) ** 2 * I3)
-        c4 = -(tplmev**4) / (4.0 * jnp.pi**2)
-        c3 = -(tplmev**3) / (4.0 * jnp.pi**2)
+            I1, I2, (m_e / T_pl) ** 2 * I3)
+        c4 = -(T_pl**4) / (4.0 * jnp.pi**2)
+        c3 = -(T_pl**3) / (4.0 * jnp.pi**2)
         return (c4 * (dmgeps2 + dmgdteps) * Sg,
                 c4 * dmgeps2 * Sg,
                 c3 * (2.0 * dmgeps2 + 4.0 * dmgdteps + dmgdt2) * Sg,
