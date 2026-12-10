@@ -483,6 +483,7 @@ class Thermo(eqx.Module):
         float
             Dimensionless.
         """
+        # We never need n_e+ and n_e- separately
         x, w = self.x_qed, self.w_qed
         E = jnp.sqrt(x**2 + mt**2)
         in_range = E < self.fd_cutoff
@@ -491,15 +492,12 @@ class Thermo(eqx.Module):
         diff = jnp.where(in_range, diff, 0.0)               # occupation cutoff
         return jnp.sum(w * x**2 * diff) / jnp.pi**2
 
-    def _net_and_slope(self, phi, mt):
+    def _dnet_dphi_over_T3(self, phi, mt):
         """
-        ``net_electron_number_over_T3`` and its derivative with respect to phi in one
-        reduction, for the Newton steps of ``solve_phie``.
+        Derivative of ``net_electron_number_over_T3`` with respect to phi.
 
-        The derivative is positive for all phi, so the net electron number is monotone in phi
-        and the Newton iteration is well posed. Autodiff never sees this function: the
-        derivatives of ``solve_phie`` go through ``net_electron_number_over_T3``, since the
-        higher derivatives of the slope overflow in the degenerate regime.
+        Positive for all phi, so the net electron number is monotone in phi and the Newton
+        iteration of ``solve_phie`` is well posed.
 
         Parameters
         ----------
@@ -510,24 +508,27 @@ class Thermo(eqx.Module):
 
         Returns
         -------
-        tuple of float
-            (net, dnet/dphi), dimensionless.
+        float
+            Dimensionless.
         """
         x, w = self.x_qed, self.w_qed
         E = jnp.sqrt(x**2 + mt**2)
         in_range = E < self.fd_cutoff
         cE = jnp.cosh(jnp.where(in_range, E, 0.0))
         cphi = jnp.cosh(phi)
-        rows = jnp.stack([jnp.sinh(phi) / (cE + cphi), (cE * cphi + 1.0) / (cE + cphi) ** 2])
-        s = jnp.sum(w * x**2 * jnp.where(in_range, rows, 0.0), axis=-1) / jnp.pi**2
-        return s[0], s[1]
+        integ = x**2 * (cE * cphi + 1.0) / (cE + cphi) ** 2
+        return jnp.sum(w * jnp.where(in_range, integ, 0.0)) / jnp.pi**2
 
     def solve_phie(self, tplmev, tcmpl, eta0, q_baryon=0.5, m_e=M_ELECTRON, n_newton=2):
         """
         Electron degeneracy phi_e = mu_e/T_pl from charge neutrality with the baryons.
 
-        Solves n_e- - n_e+ = q_baryon n_b by Newton iteration from an asinh seed; derivatives
-        are taken through the root by the implicit function theorem.
+        Solves n_e- - n_e+ = q_baryon n_b by Newton iteration; derivatives
+        are taken through the root by the implicit function theorem
+
+        dφ*/dθ = − (∂F/∂θ) / (∂N/∂φ) |_{φ*}
+
+        for F = N(φ, me/T) - q · (n_b/T_cm³)(η0) · T_cm³/T³ and net number N.
 
         Parameters
         ----------
@@ -558,16 +559,16 @@ class Thermo(eqx.Module):
             return self.net_electron_number_over_T3(phi, mt) - target
 
         def newton(f, phi):
-            for _ in range(n_newton):
-                net, slope = self._net_and_slope(phi, mt)
-                phi = phi - (net - target) / slope
+            for _ in range(n_newton): # use for, avoid a secret lax.while_loop
+                phi = phi - f(phi) / self._dnet_dphi_over_T3(phi, mt)
             return phi
 
         # seed: net ≈ slope(0)·sinh φ for φ ≪ 1; derivatives go through the root implicitly
-        slope0 = self._net_and_slope(0.0, mt)[1]
+        slope0 = self._dnet_dphi_over_T3(0.0, mt)
         phi0 = jnp.arcsinh(target / slope0)
+        # define phi as a root of fn residual so autodiff doesn't need to trace through the newton iterations
         phi = jax.lax.custom_root(residual, phi0, newton, lambda g, y: y / g(1.0))
-        return jnp.where(slope0 > 0.0, phi, jnp.nan)   # NaN past the validity limit: fail loudly
+        return jnp.where(slope0 > 0.0, phi, jnp.nan) # NaN past the validity limit to alert the user to a failure
 
     # ---- finite-T QED: the momentum-independent integrals ----------------------------------------
 
