@@ -1,7 +1,3 @@
-# import jax, neutt; from neutt.thermo import Thermo, ETA0_DEFAULT
-# th = Thermo(); f = jax.jit(lambda T: th.rho_p_drhodT_QED(T, th.solve_phie(T, 1.02, ETA0_DEFAULT)))
-# with jax.log_compiles(True): print(f(1.0)); print(f(0.9))
-
 import diffrax
 import equinox as eqx
 import jax
@@ -82,7 +78,7 @@ class Thermo(eqx.Module):
         Energy density of inert dark radiation (LINX's Delt_Neff_init). Static.
     nb_tcm3(eta0)
         Comoving baryon number density at this model's ``ratio_today``.
-    electron_gas(T, phi, m)
+    rho_p_drhodT_e(T, phi, m)
         Energy density, pressure and heat capacity at fixed phi of electrons and
         positrons.
     rho_p_drhodT_no_QED(T, phi, m)
@@ -408,7 +404,7 @@ class Thermo(eqx.Module):
 
     # ---- free-gas e± and γ ----------------------------------------------------------------------
 
-    def electron_gas(self, T, phi=0.0, m=M_ELECTRON):
+    def rho_p_drhodT_e(self, T, phi=0.0, m=M_ELECTRON):
         """
         Energy density, pressure and heat capacity at fixed phi of electrons and positrons,
         in one reduction over the free-gas rule.
@@ -458,7 +454,7 @@ class Thermo(eqx.Module):
         tuple of float
             (rho, P, drho/dT at fixed phi) in MeV^4, MeV^4 and MeV^3.
         """
-        rho_e, P_e, C_e = self.electron_gas(T, phi, m)
+        rho_e, P_e, C_e = self.rho_p_drhodT_e(T, phi, m)
         return (self.rho_gamma(T) + rho_e, self.pressure_gamma(T) + P_e,
                 4.0 * jnp.pi**2 * T**3 / 15.0 + C_e)
 
