@@ -776,7 +776,7 @@ class Thermo(eqx.Module):
         Parameters
         ----------
         intval, intvaldt, intvaldt2 : float
-            Quadratures of x^2/E n, (2x^2 + mt^2)/E n and -mt^2 dn/dE.
+            Integrated x^2/E n, (2x^2 + mt^2)/E n and -mt^2 dn/dE.
 
         Returns
         -------
@@ -799,8 +799,7 @@ class Thermo(eqx.Module):
     def _qed_eos_alpha(T_pl, m_e, s):
         """
         Momentum-independent O(alpha) QED corrections to the equation of state from the
-        integrals of ``Thermo._qed_moments``; the self-energies are momentum-independent, so
-        they factor out of every integral.
+        integrals of ``Thermo._qed_moments``.
 
         Parameters
         ----------
@@ -833,11 +832,12 @@ class Thermo(eqx.Module):
     @staticmethod
     def _qed_e3(T, m_e, J, J_z, J_zz):
         """
-        O(e^3) corrections from the integral J(mt) and its first two mt derivatives.
+        O(e^3) QED corrections to the plasma energy density, pressure and heat capacity, from
+        the integral J(mt) and its first two mt derivatives.
 
         delta P = c T^4 J^(3/2) with c = e^3/(12 pi^4) (equation 4.24 of Bennett et al.,
-        arXiv:1911.04504, as implemented in LINX); delta rho = T dP/dT - P and
-        delta(drho/dT) = T d^2P/dT^2, with dJ/dT through mt = m_e/T.
+        arXiv:1911.04504); delta rho = T dP/dT - P; and delta(drho/dT) = T d^2P/dT^2, 
+        with dJ/dT through mt = m_e/T.
 
         Parameters
         ----------
