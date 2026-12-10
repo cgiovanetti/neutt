@@ -28,7 +28,8 @@ import numpy as np
 from ...constants import M_ELECTRON, PI, SIN2THW   # noqa: F401  (PI: pinned ν–ν code)
 from ...grid import EpsGrid, make_eps_grid       # noqa: F401  (EpsGrid: pinned ν–ν code)
 from ...interp import FD_ENVELOPE_C
-from ...thermo import ETA0_DEFAULT, Thermo, eta0_from_nb_tcm3
+from ...constants import ETA0_DEFAULT
+from ...thermo import Thermo
 from .. import assemble as A
 from ..nunu import build_nunu_kernel
 from ..nunubar import build_nunubar_kernel
@@ -229,10 +230,8 @@ from ... import compiling
 
 
 def make_full_coupled_solver(grid=None, *, thermo=None, mixing=True, include_matter=False,
-                             include_matter_asym=False, use_renorm=True,
-                             renorm_pdep=True, qed_nlo=True, use_sched="union", tcm_cutoff=0.015,
-                             n_steps=6000,
-                             phie=0.0, eta0=None, q_baryon=0.5,
+                             include_matter_asym=False, use_sched="union", tcm_cutoff=0.015,
+                             n_steps=6000, eta0=None, q_baryon=0.5,
                              xi=(0.0, 0.0, 0.0), normal_hierarchy=True,
                              gamma_ungated=True, coh_eps_cut=None, n_frames=600,
                              tail_closure="srcfix", fd_cap_C=None,
@@ -250,9 +249,12 @@ def make_full_coupled_solver(grid=None, *, thermo=None, mixing=True, include_mat
     ----------
     grid : EpsGrid, optional
         Default ``make_eps_grid()``.
+    thermo : Thermo, optional
+        The plasma model (default ``Thermo()``).  Its φ_e (a float, or ``"auto"`` for charge
+        neutrality at the live T_pl) reaches the matter potential, the collision and Γ.
     mixing : bool
         Include the vacuum oscillation Hamiltonian; False reduces exactly to the classical solve.
-    use_renorm, renorm_pdep, qed_nlo, tcm_cutoff
+    tcm_cutoff
         Forwarded to ``decoupling.make_split_rates``.
     use_sched : {"union", True, False}
         Lepton kernels: "union" (default; regime-masked, bit-faithful, fastest here), True (per-bin
@@ -260,9 +262,9 @@ def make_full_coupled_solver(grid=None, *, thermo=None, mixing=True, include_mat
     xi, normal_hierarchy, coh_eps_cut
         The (3,) flavour degeneracies (they set prec_trans and the initial FD occupation), the mass
         ordering, and the ε above which H is zeroed (None: no cut).
-    phie, eta0, q_baryon
-        Electron degeneracy: a float, or ``"auto"`` for charge neutrality at the live T_pl (as in
-        ``decoupling.make_rhs``).  It reaches the matter potential, the collision and Γ.
+    eta0, q_baryon
+        The present baryon-to-photon ratio and the net charge per baryon (None: ``ETA0_DEFAULT``),
+        for ``Thermo(phie="auto")`` and the asymmetric matter potential.
     include_matter : bool
         Add the thermal (C-even, G_F²) MSW potential from the e± energy density.
     include_matter_asym : bool
@@ -406,14 +408,8 @@ def make_full_coupled_solver(grid=None, *, thermo=None, mixing=True, include_mat
     #
     # def _prolong_rate1(x):
     #     return x if P_op is None else jnp.maximum(_prolong1(x), 0.0)
-    # φ_e at the live state: charge neutrality for phie="auto", else the float as given
-    phie_auto = isinstance(phie, str) and phie == "auto"
     eta0_default = ETA0_DEFAULT if eta0 is None else eta0
     q_baryon_default = q_baryon
-
-    def _phie_at(T_pl, T_cm, me, eta0, q_baryon, th):
-        return (th.solve_phie(T_pl, T_cm / T_pl, eta0, q_baryon, m_e=me)
-                if phie_auto else phie)
     # # self-interaction source-moment weights (diff_pow=2 number-like, sum_pow=3 energy-like)
     # we_diff = (w * eps**2)[:, None, None]    # (N,1,1) for nudiff = Σ w ε²(ρ−ρ̄)
     # we_sum = (w * eps**3)[:, None, None]     # (N,1,1) for nusum  = Σ w ε³(ρ+ρ̄)
@@ -489,8 +485,8 @@ def make_full_coupled_solver(grid=None, *, thermo=None, mixing=True, include_mat
     def _hamiltonian(T_cm, T_pl, me, eta0, q_baryon, th, sia=z33, sis=z33, asym_scale=1.0):
         """Coherent H (2,N,3,3) [s⁻¹]: vacuum [+ thermal MSW] [+ asymmetric MSW]; ν–ν terms zero."""
         if include_matter:
-            # rho_electron returns e⁻+e⁺, so a single call is the full e± density.
-            therm = th.rho_electron(T_pl, _phie_at(T_pl, T_cm, me, eta0, q_baryon, th), me)
+            # electron_gas returns e⁻+e⁺, so its energy density is the full e± density.
+            therm = th.electron_gas(T_pl, th.phie_at(T_pl, T_cm, eta0, q_baryon, me), me)[0]
             _, mats = coherent.matter_terms(therm, 0.0)
         else:
             mats = z33
@@ -546,11 +542,10 @@ def make_full_coupled_solver(grid=None, *, thermo=None, mixing=True, include_mat
             occ_use = A.equilibrium_occ(grid, xi=_xi)
 
         split = D.make_split_rates(grid, prec_use, nunu_kernel, nunubar_kernel, T_init,
-                                   use_renorm=use_renorm, use_sched=use_sched,
-                                   renorm_pdep=renorm_pdep, qed_nlo=qed_nlo, tcm_cutoff=tcm_cutoff,
-                                   phie=phie, eta0=eta0, q_baryon=q_baryon,
-                                   delta_neff_init=delta_neff_init, me=me, fd_cap_logC=fd_cap_logC,
-                                   fd_decay=fd_decay, monotone_read=monotone_read, thermo=thermo_use)
+                                   thermo=thermo_use, use_sched=use_sched, tcm_cutoff=tcm_cutoff,
+                                   eta0=eta0, q_baryon=q_baryon, delta_neff_init=delta_neff_init,
+                                   me=me, fd_cap_logC=fd_cap_logC, fd_decay=fd_decay,
+                                   monotone_read=monotone_read)
         dlna = lna_max / n_steps
 
         rho0 = na.rho_from_offdiag(jnp.zeros((2, N, 6), dtype=jnp.complex128),
@@ -624,7 +619,7 @@ def make_full_coupled_solver(grid=None, *, thermo=None, mixing=True, include_mat
                 H = _hamiltonian(T_cm_mid, T_new, me, eta0, q_baryon, thermo_use,
                                  asym_scale=_asym_scale)                           # (2,N,3,3) s⁻¹
                 # Γ and the matrix collision are evaluated at the midpoint state
-                phie_mid = _phie_at(T_half, T_cm_mid, me, eta0, q_baryon, thermo_use)
+                phie_mid = thermo_use.phie_at(T_half, T_cm_mid, eta0, q_baryon, me)
                 coh_gain = None     # the matrix collision's off-diagonal source (2,N,3,3)
                 if collision != "damping":
                     # Matrix collision dρ_ab/dt|coll = A_gain,ab − {B_loss, ρ}_ab.  Each matrix
@@ -859,7 +854,7 @@ def make_full_coupled_solver(grid=None, *, thermo=None, mixing=True, include_mat
 
         f_f = jnp.transpose(jnp.real(rho_f[:, :, idx3, idx3]), (2, 0, 1))   # (3,2,N)
         T_cm_f = T_init * jnp.exp(-lna_max)
-        neff = D.neff_from_spectrum(grid, f_f, T_cm_f, T_pl_f)
+        neff = thermo_use.neff_from_spectrum(grid, f_f, T_cm_f, T_pl_f)
 
         num_drift, min_f, T_pl_hist, T_cm_hist, step_nan_hist = diags
         neff = eqx.error_if(neff, ~D.plasma_history_ok(T_pl_hist, T_init, T_pl_f / T_cm_f),
@@ -871,7 +866,7 @@ def make_full_coupled_solver(grid=None, *, thermo=None, mixing=True, include_mat
             "T_pl_final": T_pl_f,
             "T_cm_final": T_cm_f,
             "ratio_final": T_pl_f / T_cm_f,
-            "eta0_final": eta0_from_nb_tcm3(thermo_use.nb_tcm3(eta0), T_pl_f / T_cm_f),
+            "eta0_final": thermo_use.eta0_from_nb_tcm3(thermo_use.nb_tcm3(eta0), T_pl_f / T_cm_f),
             "f_final": f_f,
             "rho_final": rho_f,
             "lna_left": lna_left,
