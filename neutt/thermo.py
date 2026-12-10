@@ -898,13 +898,8 @@ class Thermo(eqx.Module):
 
     def eos(self, T_pl, T_cm, eta0=ETA0_DEFAULT, q_baryon=0.5, m_e=M_ELECTRON):
         """
-        Energy density, pressure and the two derivatives of rho that drive T_pl.
-
-        C = drho/dT_pl at fixed T_cm and S = drho/dln a at fixed T_pl. For ``phie="auto"``
-        both go through the charge-neutral phi_e(T_pl, T_cm) by autodiff; S is the dilution
-        of the net electrons, n_b ~ T_cm^3, and tends to -3 rho_e once the positrons are gone.
-        Otherwise C is the heat capacity at the fixed phi_e and S = 0. The QED corrections,
-        when on, are added at fixed phi_e.
+        Energy density, pressure, and the partials C_rho = drho/dT_pl at fixed T_cm and
+        S = drho/dln a at fixed T_pl that enter dT_pl/dln a.
 
         Parameters
         ----------
@@ -922,29 +917,29 @@ class Thermo(eqx.Module):
         Returns
         -------
         tuple of float
-            (rho, P, C, S) in MeV^4, MeV^4, MeV^3 and MeV^4.
+            (rho, P, C_rho, S) in MeV^4, MeV^4, MeV^3 and MeV^4.
         """
         phie = self.phie_at(T_pl, T_cm, eta0, q_baryon, m_e)
-        rho, P, C = self.rho_p_drhodT_no_QED(T_pl, phie, m_e)
+        rho, P, C_rho = self.rho_p_drhodT_no_QED(T_pl, phie, m_e)
         S = 0.0
         if self.phie == "auto":
             def rho_free(T, Tcm):
                 return self.rho_p_drhodT_no_QED(T, self.phie_at(T, Tcm, eta0, q_baryon, m_e), m_e)[0]
 
-            C, drho_dTcm = jax.grad(rho_free, (0, 1))(T_pl, T_cm)
+            C_rho, drho_dTcm = jax.grad(rho_free, (0, 1))(T_pl, T_cm)
             S = -T_cm * drho_dTcm
         if self.use_renorm:
             drho, dP, dC = self.rho_p_drhodT_QED(T_pl, phie, m_e=m_e)
-            rho, P, C = rho + drho, P + dP, C + dC
-        return rho, P, C, S
+            rho, P, C_rho = rho + drho, P + dP, C_rho + dC
+        return rho, P, C_rho, S
 
     def background(self, T_pl, T_cm, rho_nu, drho_nu_dt, rho_dr=0.0, eta0=ETA0_DEFAULT,
                    q_baryon=0.5, m_e=M_ELECTRON):
         """
         Hubble rate and plasma temperature equation.
 
-        dT_pl/dln a = [-3(rho + P) - (drho_nu/dt)/H - S]/C with (rho, P, C, S) from ``eos``
-        and H = H(rho + rho_nu + rho_dr).
+        dT_pl/dln a = [-3(rho_EM + P) - (drho_nu/dt)/H - S]/C_rho with (rho_EM, P, C_rho, S) 
+        from ``eos`` and H = H(rho_EM + rho_nu + rho_dr).
 
         Parameters
         ----------
@@ -970,6 +965,6 @@ class Thermo(eqx.Module):
         tuple of float
             (H, dT_pl/dln a) in s^-1 and MeV.
         """
-        rho, P, C, S = self.eos(T_pl, T_cm, eta0, q_baryon, m_e)
+        rho, P, C_rho, S = self.eos(T_pl, T_cm, eta0, q_baryon, m_e)
         H = self.hubble(rho + rho_nu + rho_dr)
-        return H, (-3.0 * (rho + P) - drho_nu_dt / H - S) / C
+        return H, (-3.0 * (rho + P) - drho_nu_dt / H - S) / C_rho
