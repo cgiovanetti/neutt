@@ -574,7 +574,7 @@ class Thermo(eqx.Module):
 
     def _qed_moments(self, T_pl, phie, m_e, nlo):
         """
-        Every momentum-independent QED integral over the x_qed rule, in one reduction.
+        Every momentum-independent QED integral over the x_qed rule.
 
         Parameters
         ----------
@@ -590,10 +590,19 @@ class Thermo(eqx.Module):
         Returns
         -------
         array
-            Shape (6,), or (9,) with ``nlo``; dimensionless. With mt = m_e/T_pl,
-            E = sqrt(x^2 + mt^2), n = n_e- + n_e+ and q = -dn/dE (``_occupations``):
-            the quadratures of x^2/E n, (2x^2 + mt^2)/E n, q, E n, E^2 q and x n_gamma; then
-            J = quadrature of ``_e3_integrand``, dJ/dmt and d^2J/dmt^2.
+            Shape (6,), or (9,) with ``nlo``. Each entry is a dimensionless integral over
+            x = p/T_pl. With mt = m_e/T_pl, E = sqrt(x^2 + mt^2), occ = n_e- + n_e+ and
+            occ_deriv = -d occ/dE (``_occupations``), the integrands are:
+
+            0. x^2/E * occ             (thermal masses)
+            1. (2x^2 + mt^2)/E * occ   (their first temperature derivative)
+            2. occ_deriv               (their second temperature derivative, times 1/mt^2)
+            3. E * occ                 (e+e- energy-density correction)
+            4. E^2 * occ_deriv         (e+e- heat-capacity correction)
+            5. x * n_gamma             (photon corrections)
+            6. ``_e3_integrand``       (the O(e^3) integral J)
+            7. d/dmt of 6              (dJ/dmt)
+            8. d^2/dmt^2 of 6          (d^2J/dmt^2)
         """
         x, w = self.x_qed, self.w_qed
         mt = jnp.asarray(m_e / T_pl)
@@ -611,7 +620,7 @@ class Thermo(eqx.Module):
 
             j0, j1 = jax.jvp(j, (mt,), (jnp.ones_like(mt),))
             j2 = jax.jvp(dj, (mt,), (jnp.ones_like(mt),))[1]
-            rows += [j0, j1, j2]
+            rows += [j0, j1, j2] 
         return jnp.sum(w * jnp.stack(rows), axis=-1)
 
     # ---- momentum-dependent electron self-energy -------------------------------------------------
