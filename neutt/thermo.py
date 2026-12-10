@@ -629,10 +629,6 @@ class Thermo(eqx.Module):
         """
         Weighted integrands of the five inner integrals of the momentum-dependent self-energy.
 
-        The inner integral over the loop momentum is split at the integrable singularity
-        at k = p: a Gauss-Legendre rule reflected about it covers [0, 2p] and a shifted
-        Gauss-Laguerre rule covers [2p, infinity).
-
         Parameters
         ----------
         T_pl : float
@@ -649,6 +645,11 @@ class Thermo(eqx.Module):
         array
             Shape (5, K, 2 N_lg + N_lag); summed over the last axis, the five inner integrals
             at each outer momentum. Dimensionless.
+
+        Notes
+        -----
+        This is the integrand of the log term in eq. (36) of 1512.02205, over T^2 and up to a prefactor, 
+        as well as related integrands needed for T, p, T² and pT derivatives of delta m^2.
         """
         t_lg, w_lg_c = self.t_lg, self.w_lg
         t_lag, w_lag_c = self.t_lag, self.w_lag
@@ -670,7 +671,7 @@ class Thermo(eqx.Module):
         # 1/(peps ± y) factors: no node sits on y = peps, and the reflected pairs cancel the pole.
         d = p - y
         ip = 1.0 / (p + y)
-        im = jnp.where(d != 0.0, 1.0 / jnp.where(d != 0.0, d, 1.0), 0.0)
+        im = jnp.where(d != 0.0, 1.0 / jnp.where(d != 0.0, d, 1.0), 0.0) # very paranoid NaN guard
         lg = jnp.log((p + y) / jnp.abs(jnp.where(d != 0.0, d, 1.0)))
         lg = jnp.where(d != 0.0, lg, 0.0)
 
@@ -710,6 +711,8 @@ class Thermo(eqx.Module):
         -----
         The derivative of the correction with respect to phi_e is omitted; it is negligible
         for phi_e ~ 1e-9.
+
+        This is the third term of Eq. (4.7) of 1911.04504
         """
         x, dx = self.x_qed, self.w_qed
 
