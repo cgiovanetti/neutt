@@ -1,5 +1,5 @@
 # import jax, neutt; from neutt.thermo import Thermo, ETA0_DEFAULT
-# th = Thermo(); f = jax.jit(lambda T: th.qed_plasma_deltas(T, th.solve_phie(T, 1.02, ETA0_DEFAULT)))
+# th = Thermo(); f = jax.jit(lambda T: th.rho_p_drhodT_QED(T, th.solve_phie(T, 1.02, ETA0_DEFAULT)))
 # with jax.log_compiles(True): print(f(1.0)); print(f(0.9))
 
 import diffrax
@@ -85,7 +85,7 @@ class Thermo(eqx.Module):
     electron_gas(T, phi, m)
         Energy density, pressure and heat capacity at fixed phi of electrons and
         positrons.
-    rho_p_drhodT_EM(T, phi, m)
+    rho_p_drhodT_no_QED(T, phi, m)
         Energy density, pressure and heat capacity at fixed phi of the photon and e+e-
         gas, without QED corrections.
     net_electron_number_over_T3(phi, mt)
@@ -94,7 +94,7 @@ class Thermo(eqx.Module):
         Electron degeneracy from charge neutrality with the baryons.
     qed_eos_pdep_corrections(T_pl, phie, m_e)
         Momentum-dependent O(alpha) QED corrections to the e+e- equation of state.
-    qed_plasma_deltas(T_pl, phie, m_e)
+    rho_p_drhodT_QED(T_pl, phie, m_e)
         Total QED corrections to the energy density, pressure and heat capacity, per the
         ``renorm_pdep`` and ``qed_nlo`` settings.
     phie_at(T_pl, T_cm, eta0, q_baryon, m_e)
@@ -108,7 +108,7 @@ class Thermo(eqx.Module):
     Notes
     -----
     The free gas uses the bare electron mass. Finite-temperature QED enters as
-    additive corrections to rho, P and drho/dT (``qed_plasma_deltas``) built from the
+    additive corrections to rho, P and drho/dT (``rho_p_drhodT_QED``) built from the
     thermal self-energies; folding the thermal mass into the free gas as well would
     double count.
     """
@@ -439,7 +439,7 @@ class Thermo(eqx.Module):
         s = jnp.sum(w * rows, axis=-1) / jnp.pi**2
         return T**4 * s[0], T**4 / 3.0 * s[1], T**3 * s[2]
 
-    def rho_p_drhodT_EM(self, T, phi=0.0, m=M_ELECTRON):
+    def rho_p_drhodT_no_QED(self, T, phi=0.0, m=M_ELECTRON):
         """
         Energy density, pressure and heat capacity at fixed phi of the photon and e+e- gas,
         without QED corrections.
@@ -642,14 +642,15 @@ class Thermo(eqx.Module):
 
         Returns
         -------
-        array
-            Shape (5, K, 2 N_lg + N_lag); summed over the last axis, the five inner integrals
-            at each outer momentum. Dimensionless.
+        tuple of array
+            The five weighted integrands, each of shape (K, 2 N_lg + N_lag); summed over
+            the last axis, the five inner integrals at each outer momentum. Dimensionless.
 
         Notes
         -----
-        This is the integrand of the log term in eq. (36) of 1512.02205, over T^2 and up to a prefactor, 
-        as well as related integrands needed for T, p, T² and pT derivatives of delta m^2.
+        This is the integrand of the log term in eq. (36) of 1512.02205, over T^2 and up to a 
+        momentum-dependent prefactor, as well as related integrands needed for T, p, T² and pT 
+        derivatives of delta m^2.
         """
         t_lg, w_lg_c = self.t_lg, self.w_lg
         t_lag, w_lag_c = self.t_lag, self.w_lag
@@ -677,19 +678,17 @@ class Thermo(eqx.Module):
 
         y_in = y < self.fd_cutoff                            # occupation cutoff (intval4/5 only)
 
-        return jnp.stack([dy * y / E * lg * occ,
-                          dy * E * (ip + im) * occ,
-                          dy * y / E * (ip - im) * occ,
-                          jnp.where(y_in, dy * (y**2 + mt**2) * (ip + im) * occ_deriv, 0.0),
-                          jnp.where(y_in, dy * y * (ip - im) * occ_deriv, 0.0)])
+        return (dy * y / E * lg * occ,
+                dy * E * (ip + im) * occ,
+                dy * y / E * (ip - im) * occ,
+                jnp.where(y_in, dy * (y**2 + mt**2) * (ip + im) * occ_deriv, 0.0),
+                jnp.where(y_in, dy * y * (ip - im) * occ_deriv, 0.0))
 
     # ---- finite-T QED corrections to the e±/γ EoS ------------------------------------------------
 
     def qed_eos_pdep_corrections(self, T_pl, phie=0.0, m_e=M_ELECTRON):
         """
         Momentum-dependent O(alpha) QED corrections to the e+e- equation of state.
-
-        The outer and inner integrals are contracted in one reduction.
 
         Parameters
         ----------
@@ -712,7 +711,8 @@ class Thermo(eqx.Module):
         The derivative of the correction with respect to phi_e is omitted; it is negligible
         for phi_e ~ 1e-9.
 
-        This is the third term of Eq. (4.7) of 1911.04504
+        This is the third term of Eq. (4.7) and (4.16) of 1911.04504, as well as an additional
+        momentum-dependent correction to d_drho_e_dT.
         """
         x, dx = self.x_qed, self.w_qed
 
@@ -720,19 +720,19 @@ class Thermo(eqx.Module):
         exm = jnp.sqrt(x**2 + mt**2)
         occ, occ_deriv = self._occupations(exm, phie)
 
-        r = self._pdep_integrands(T_pl, phie, x[:, None], m_e)        # (5, K, M)
+        r0, r1, r2, r3, r4 = self._pdep_integrands(T_pl, phie, x[:, None], m_e)   # each (K, M)
         nz = x != 0.0                                                     # peps==0 -> dmep = 0
         a = jnp.where(nz, -dx / 4.0 * occ, 0.0)[:, None]                # outer weights (K, 1)
         b = jnp.where(nz, -dx / 4.0 * exm**2 * occ_deriv, 0.0)[:, None]
         xe, e = (x / exm)[:, None], exm[:, None]
-        rows = jnp.stack([a * (xe * (r[0] + r[1]) + e * r[2]),
-                          a * xe * r[0],
-                          a * (2.0 * xe * (r[0] + r[1]) + xe * r[3] + 2.0 * e * r[4]) + b * r[2]])
-        s = jnp.sum(rows, axis=(1, 2))
+        rows = jnp.stack([a * (xe * (r0 + r1) + e * r2),
+                          a * xe * r0,
+                          a * (2.0 * xe * (r0 + r1) + xe * r3 + 2.0 * e * r4) + b * r2]) # stack then sum is faster than three sums
+        s = jnp.sum(rows, axis=(1, 2)) # (3,)
         pref = -(mt**2) * ALPHA_FS / jnp.pi**3
         return pref * T_pl**4 * s[0], pref * T_pl**4 * s[1], pref * T_pl**3 * s[2]
 
-    def qed_plasma_deltas(self, T_pl, phie=0.0, m_e=M_ELECTRON):
+    def rho_p_drhodT_QED(self, T_pl, phie=0.0, m_e=M_ELECTRON):
         """
         Total QED corrections to the plasma energy density, pressure and heat capacity.
 
@@ -752,7 +752,7 @@ class Thermo(eqx.Module):
         -------
         tuple of float
             (delta_rho, delta_P, delta_drho_dT) in MeV^4, MeV^4 and MeV^3, to be added to
-            those of ``rho_p_drhodT_EM``.
+            those of ``rho_p_drhodT_no_QED``.
         """
         s = self._qed_moments(T_pl, phie, m_e, self.qed_nlo)
         d = self._qed_eos_alpha(T_pl, m_e, s)
@@ -925,16 +925,16 @@ class Thermo(eqx.Module):
             (rho, P, C, S) in MeV^4, MeV^4, MeV^3 and MeV^4.
         """
         phie = self.phie_at(T_pl, T_cm, eta0, q_baryon, m_e)
-        rho, P, C = self.rho_p_drhodT_EM(T_pl, phie, m_e)
+        rho, P, C = self.rho_p_drhodT_no_QED(T_pl, phie, m_e)
         S = 0.0
         if self.phie == "auto":
             def rho_free(T, Tcm):
-                return self.rho_p_drhodT_EM(T, self.phie_at(T, Tcm, eta0, q_baryon, m_e), m_e)[0]
+                return self.rho_p_drhodT_no_QED(T, self.phie_at(T, Tcm, eta0, q_baryon, m_e), m_e)[0]
 
             C, drho_dTcm = jax.grad(rho_free, (0, 1))(T_pl, T_cm)
             S = -T_cm * drho_dTcm
         if self.use_renorm:
-            drho, dP, dC = self.qed_plasma_deltas(T_pl, phie, m_e=m_e)
+            drho, dP, dC = self.rho_p_drhodT_QED(T_pl, phie, m_e=m_e)
             rho, P, C = rho + drho, P + dP, C + dC
         return rho, P, C, S
 
